@@ -1,6 +1,13 @@
 config SND_SOC_MEDIATEK
 	tristate
 
+config HCN_AUDIO_PHONEMIC_TYPE_DETECT
+	bool "Read HCN phone microphone type from the board strap"
+	depends on GPIOLIB
+	help
+	  Read the logical mictype GPIO at card probe and expose the
+	  cached value through the HCN phone microphone mixer control.
+
 config SND_SOC_AW87519
 	bool "SoC Audio for awinic AW87519 Smart K PA"
 	depends on I2C

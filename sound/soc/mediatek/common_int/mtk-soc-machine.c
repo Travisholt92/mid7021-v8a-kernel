@@ -44,6 +44,7 @@
 
 #include <asm/div64.h>
 #include <linux/completion.h>
+#include <linux/gpio/consumer.h>
 #include <linux/delay.h>
 #include <linux/device.h>
 #include <linux/dma-mapping.h>
@@ -692,7 +693,41 @@ static struct snd_soc_dai_link
 			     ARRAY_SIZE(mt_soc_exthp_dai) +
 			     ARRAY_SIZE(mt_soc_extspk_dai)];
 
+#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
+/* The mixer name and enum spellings are part of the Android audio ABI. */
+static unsigned int phone_mic_type;
+static const char * const phone_mic_names[] = { "Digtal", "Analog" };
+static SOC_ENUM_SINGLE_EXT_DECL(phone_mic_enum, phone_mic_names);
+
+static int hcn_audio_mic_type_get(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *value)
+{
+	value->value.enumerated.item[0] = READ_ONCE(phone_mic_type);
+	return 0;
+}
+
+static int hcn_audio_mic_type_put(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *value)
+{
+	unsigned int type = value->value.enumerated.item[0];
+
+	if (type >= ARRAY_SIZE(phone_mic_names))
+		return -EINVAL;
+	WRITE_ONCE(phone_mic_type, type);
+	return 1;
+}
+
+static const struct snd_kcontrol_new phone_mic_controls[] = {
+	SOC_ENUM_EXT("HCN_AUIDO_PHONEMIC_TYPE", phone_mic_enum,
+		     hcn_audio_mic_type_get, hcn_audio_mic_type_put),
+};
+#endif
+
 static struct snd_soc_card mt_snd_soc_card_mt = {
+#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
+	.controls = phone_mic_controls,
+	.num_controls = ARRAY_SIZE(phone_mic_controls),
+#endif
 	.name = "mt-snd-card",
 	.dai_link = mt_soc_dai_common,
 	.num_links = ARRAY_SIZE(mt_soc_dai_common),
@@ -706,6 +741,9 @@ static int mt_soc_snd_probe(struct platform_device *pdev)
 #endif
 	int ret;
 	int daiLinkNum = 0;
+#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
+	struct gpio_desc *mictype;
+#endif
 
 	ret = mtk_spk_update_dai_link(mt_soc_extspk_dai, pdev);
 	if (ret) {
@@ -749,6 +787,15 @@ static int mt_soc_snd_probe(struct platform_device *pdev)
 	mt_snd_soc_card_mt.dai_link = mt_soc_dai_component;
 	mt_snd_soc_card_mt.num_links = daiLinkNum;
 
+#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
+	mictype = devm_gpiod_get(&pdev->dev, "mictype", GPIOD_IN);
+	if (IS_ERR(mictype))
+		return PTR_ERR(mictype);
+	ret = gpiod_get_value_cansleep(mictype);
+	if (ret < 0)
+		return ret;
+	phone_mic_type = ret;
+#endif
 	card->dev = &pdev->dev;
 	platform_set_drvdata(pdev, card);
 
