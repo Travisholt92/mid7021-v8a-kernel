@@ -477,13 +477,13 @@ static void __exit gps_emi_mod_exit(void)
 	GPS_ERR("Done\n");
 }
 
-int mtk_gps_emi_init(void)
+int __init mtk_gps_emi_init(void)
 {
 	GPS_ERR("gps emi mod init begin");
 	return gps_emi_mod_init();
 }
 
-void mtk_gps_emi_exit(void)
+void __exit mtk_gps_emi_exit(void)
 {
 	GPS_ERR("gps emi mod exit begin");
 	return gps_emi_mod_exit();

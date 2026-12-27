@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# Build as external modules with M=<absolute path to this directory>.
+# The child Makefiles look up shared headers relative to the Android tree.
+export TOP := $(abspath $(src)/../../../..)
+export TARGET_BUILD_VARIANT := user
+export MTK_PLATFORM := mt6765
+export MTK_CONSYS_ADIE := MT6631
+export BT_PLATFORM := connac1x
+export CFG_FM_PLAT := mt6631
+export CFG_FM_CHIP := mt6631
+export CONFIG_FM_USER_LOAD := 1
+export CONFIG_MTK_COMBO_WIFI_HIF := axi
+export MTK_COMBO_CHIP := CONNAC
+export WLAN_CHIP_ID := 6765
+export MTK_ANDROID_WMT := y
+export MTK_ANDROID_EMI := y
+export MTK_WLAN_SERVICE := yes
+
+# One modpost invocation resolves all cross-module imports.
+obj-m += common/ connfem/ bt/mt66xx/wmt/ gps/ fmradio/ wlan/adaptor/ wlan/core/gen4m/ met/

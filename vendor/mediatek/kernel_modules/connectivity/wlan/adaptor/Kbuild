@@ -1,0 +1,2 @@
+MODULE_NAME := wmt_chrdev_wifi
+include $(src)/Makefile

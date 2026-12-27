@@ -1,0 +1,2 @@
+MODULE_NAME := wlan_drv_gen4m
+include $(src)/Makefile
