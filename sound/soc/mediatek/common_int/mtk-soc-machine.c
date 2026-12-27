@@ -617,6 +617,24 @@ static struct snd_soc_dai_link mt_soc_dai_common[] = {
 		.codec_name = "snd-soc-dummy",
 	},
 #endif
+#ifdef CONFIG_SND_SOC_MID7021
+	{
+		.name = "I2S3DL3OUTPUT",
+		.stream_name = MT_SOC_I2S3DL3_STREAM_NAME,
+		.cpu_dai_name = MT_SOC_I2S3DL3_NAME,
+		.platform_name = "mt-soc-i2s3-dl3-pcm",
+		.codec_dai_name = "snd-soc-dummy-dai",
+		.codec_name = "snd-soc-dummy",
+	},
+	{
+		.name = "I2S0VUL2CAPTURE",
+		.stream_name = MT_SOC_I2S0VUL2_STREAM_NAME,
+		.cpu_dai_name = MT_SOC_I2S0VUL2_NAME,
+		.platform_name = "mt-soc-i2s0-vul2-pcm",
+		.codec_dai_name = "snd-soc-dummy-dai",
+		.codec_name = "snd-soc-dummy",
+	},
+#endif
 };
 
 #ifdef CONFIG_SND_SOC_MTK_BTCVSD
@@ -695,14 +713,17 @@ static struct snd_soc_dai_link
 
 #ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
 /* The mixer name and enum spellings are part of the Android audio ABI. */
-static unsigned int phone_mic_type;
+static struct {
+	struct gpio_desc *gpio;
+	int type;
+} phone_mic;
 static const char * const phone_mic_names[] = { "Digtal", "Analog" };
 static SOC_ENUM_SINGLE_EXT_DECL(phone_mic_enum, phone_mic_names);
 
 static int hcn_audio_mic_type_get(struct snd_kcontrol *kcontrol,
 				  struct snd_ctl_elem_value *value)
 {
-	value->value.enumerated.item[0] = READ_ONCE(phone_mic_type);
+	value->value.enumerated.item[0] = READ_ONCE(phone_mic.type);
 	return 0;
 }
 
@@ -713,7 +734,7 @@ static int hcn_audio_mic_type_put(struct snd_kcontrol *kcontrol,
 
 	if (type >= ARRAY_SIZE(phone_mic_names))
 		return -EINVAL;
-	WRITE_ONCE(phone_mic_type, type);
+	WRITE_ONCE(phone_mic.type, type);
 	return 1;
 }
 
@@ -724,10 +745,6 @@ static const struct snd_kcontrol_new phone_mic_controls[] = {
 #endif
 
 static struct snd_soc_card mt_snd_soc_card_mt = {
-#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
-	.controls = phone_mic_controls,
-	.num_controls = ARRAY_SIZE(phone_mic_controls),
-#endif
 	.name = "mt-snd-card",
 	.dai_link = mt_soc_dai_common,
 	.num_links = ARRAY_SIZE(mt_soc_dai_common),
@@ -741,9 +758,6 @@ static int mt_soc_snd_probe(struct platform_device *pdev)
 #endif
 	int ret;
 	int daiLinkNum = 0;
-#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
-	struct gpio_desc *mictype;
-#endif
 
 	ret = mtk_spk_update_dai_link(mt_soc_extspk_dai, pdev);
 	if (ret) {
@@ -784,17 +798,23 @@ static int mt_soc_snd_probe(struct platform_device *pdev)
 	       sizeof(mt_soc_extspk_dai));
 	daiLinkNum += ARRAY_SIZE(mt_soc_extspk_dai);
 
+#ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
+	card->controls = phone_mic_controls;
+	card->num_controls = ARRAY_SIZE(phone_mic_controls);
+#endif
 	mt_snd_soc_card_mt.dai_link = mt_soc_dai_component;
 	mt_snd_soc_card_mt.num_links = daiLinkNum;
 
 #ifdef CONFIG_HCN_AUDIO_PHONEMIC_TYPE_DETECT
-	mictype = devm_gpiod_get(&pdev->dev, "mictype", GPIOD_IN);
-	if (IS_ERR(mictype))
-		return PTR_ERR(mictype);
-	ret = gpiod_get_value_cansleep(mictype);
-	if (ret < 0)
-		return ret;
-	phone_mic_type = ret;
+	/* The strap is advisory. This tree's gpiod_get_value() validates
+	 * error descriptors and returns their errno to the cached control.
+	 */
+	memset(&phone_mic, 0, sizeof(phone_mic));
+	phone_mic.gpio = devm_gpiod_get(&pdev->dev, "mictype", GPIOD_IN);
+	if (IS_ERR(phone_mic.gpio))
+		dev_err(&pdev->dev, "[hcn-drv]failed to get mictype GPIO!\n");
+	phone_mic.type = gpiod_get_value(phone_mic.gpio);
+	pr_info("[hcn-drv] %s() get mic type = %d\n", __func__, phone_mic.type);
 #endif
 	card->dev = &pdev->dev;
 	platform_set_drvdata(pdev, card);

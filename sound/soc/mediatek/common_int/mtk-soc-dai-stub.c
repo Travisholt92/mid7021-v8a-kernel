@@ -228,6 +228,21 @@ static struct snd_soc_dai_driver mtk_dai_stub_dai[] = {
 		.name = MT_SOC_TDMRX_NAME,
 		.ops = &mtk_dai_stub_ops,
 	},
+#ifdef CONFIG_SND_SOC_MID7021
+	{
+		.capture = {
+			.stream_name = MT_SOC_I2S0VUL2_STREAM_NAME,
+			.rates = SNDRV_PCM_RATE_8000_48000,
+			.formats = SNDRV_PCM_FMTBIT_S16_LE,
+			.channels_min = 1,
+			.channels_max = 2,
+			.rate_min = 8000,
+			.rate_max = 48000,
+		},
+		.name = MT_SOC_I2S0VUL2_NAME,
+		.ops = &mtk_dai_stub_ops,
+	},
+#endif
 #ifdef CONFIG_MTK_HDMI_TDM
 	{
 		.playback = {
@@ -450,6 +465,21 @@ static struct snd_soc_dai_driver mtk_dai_stub_dai[] = {
 		.name = MT_SOC_I2S0DL1_NAME,
 		.ops = &mtk_dai_stub_ops,
 	},
+#ifdef CONFIG_SND_SOC_MID7021
+	{
+		.playback = {
+			.stream_name = MT_SOC_I2S3DL3_STREAM_NAME,
+			.rates = SNDRV_PCM_RATE_8000_192000,
+			.formats = SND_SOC_ADV_MT_FMTS,
+			.channels_min = 1,
+			.channels_max = 2,
+			.rate_min = 8000,
+			.rate_max = 192000,
+		},
+		.name = MT_SOC_I2S3DL3_NAME,
+		.ops = &mtk_dai_stub_ops,
+	},
+#endif
 	{
 		.playback = {
 

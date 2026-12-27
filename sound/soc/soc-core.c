@@ -2786,6 +2786,9 @@ int snd_soc_register_card(struct snd_soc_card *card)
 	mutex_init(&card->mutex);
 	mutex_init(&card->dapm_mutex);
 	mutex_init(&card->dapm_power_mutex);
+#ifdef CONFIG_SND_SOC_MID7021
+	card->mid7021_reserved = 0;
+#endif
 
 	ret = snd_soc_instantiate_card(card);
 	if (ret != 0)

@@ -1,6 +1,13 @@
 config SND_SOC_MEDIATEK
 	tristate
 
+config SND_SOC_MID7021
+	def_bool y
+	depends on ARM && ARCH_MTK_PROJECT = "mid7021_mq_32"
+	help
+	  Use the stock 32-bit sound card layout, board DAI links and
+	  Type-C jack detection on MID7021.
+
 config HCN_AUDIO_PHONEMIC_TYPE_DETECT
 	bool "Read HCN phone microphone type from the board strap"
 	depends on GPIOLIB

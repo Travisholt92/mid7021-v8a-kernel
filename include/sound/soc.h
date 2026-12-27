@@ -1068,6 +1068,10 @@ struct snd_soc_card {
 	struct mutex mutex;
 	struct mutex dapm_mutex;
 	struct mutex dapm_power_mutex;
+#ifdef CONFIG_SND_SOC_MID7021
+	/* Stock ARM card layout has one zero-initialized word at 0xc4. */
+	u32 mid7021_reserved;
+#endif
 
 	bool instantiated;
 	bool topology_shortname_created;
