@@ -13,6 +13,7 @@
 #include <linux/workqueue.h>
 
 #include "inc/tcpci.h"
+#include "inc/mid7021-port.h"
 #include "inc/tcpci_typec.h"
 
 #ifdef CONFIG_USB_POWER_DELIVERY
@@ -263,6 +264,8 @@ static ssize_t tcpc_store_property(struct device *dev,
 	int ret;
 	long val;
 
+	if (mid7021_wusb(tcpc))
+		return -EOPNOTSUPP;
 	switch (offset) {
 	case TCPC_DESC_ROLE_DEF:
 		ret = get_parameters((char *)buf, &val, 1);
@@ -456,6 +459,9 @@ static int tcpc_device_irq_enable(struct tcpc_device *tcpc)
 {
 	int ret;
 
+	/* This autonomous controller reports final CC states itself. */
+	if (mid7021_wusb(tcpc))
+		return 0;
 	if (!tcpc->ops->init) {
 		pr_err("%s Please implment tcpc ops init function\n",
 		__func__);
