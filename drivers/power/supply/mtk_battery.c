@@ -158,6 +158,10 @@ bool is_algo_active(struct mtk_battery *gm)
 // P104-CDC001-000
 int fgauge_get_profile_id(struct mtk_battery *gm)
 {
+#ifdef MID7021_GAUGE
+	/* The six device-tree profiles all describe battery 0. */
+	gm->battery_id = 0;
+#else
 	const char *battery_info = NULL;
 	struct device_node *battery_id = of_find_node_by_path("/firmware/android");
 
@@ -170,6 +174,7 @@ int fgauge_get_profile_id(struct mtk_battery *gm)
 	else
 		gm->battery_id = 0;
 
+#endif
 	bm_err("battery profile id: %d\n", gm->battery_id);
 
 	return gm->battery_id;
@@ -262,6 +267,8 @@ static enum power_supply_property battery_props[] = {
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
 };
 
+static int read_tbat(struct mtk_battery *gm, bool update);
+
 static int battery_psy_get_property(struct power_supply *psy,
 	enum power_supply_property psp,
 	union power_supply_propval *val)
@@ -339,7 +346,15 @@ static int battery_psy_get_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_TEMP:
 		if (!gm->is_probe_done)
 			return -ENODATA;
-		force_get_tbat(gm, true);
+		if (gm->fixed_bat_tmp == 0xffff) {
+			ret = read_tbat(gm, true);
+			if (ret == INT_MIN)
+				return -ENODATA;
+			gm->cur_bat_temp = ret;
+			ret = 0;
+		} else {
+			force_get_tbat(gm, true);
+		}
 		val->intval = gm->tbat_precise;
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY_LEVEL:
@@ -584,7 +599,7 @@ int BattVoltToTemp(struct mtk_battery *gm, int dwVolt, int volt_cali)
 	return sBaTTMP;
 }
 
-int force_get_tbat_internal(struct mtk_battery *gm, bool update)
+static int read_tbat(struct mtk_battery *gm, bool update)
 {
 	int bat_temperature_volt = 2;
 	int bat_temperature_val = 0;
@@ -605,8 +620,10 @@ int force_get_tbat_internal(struct mtk_battery *gm, bool update)
 
 	if (update == true || pre_bat_temperature_val == -1) {
 		/* Get V_BAT_Temperature */
-		gauge_get_property(GAUGE_PROP_BATTERY_TEMPERATURE_ADC,
-			&bat_temperature_volt);
+		if (gauge_get_property(GAUGE_PROP_BATTERY_TEMPERATURE_ADC,
+				       &bat_temperature_volt) < 0 ||
+		    bat_temperature_volt <= 0)
+			return INT_MIN;
 
 		if (bat_temperature_volt != 0) {
 			fg_r_value = gm->fg_cust_data.com_r_fg_value;
@@ -729,6 +746,14 @@ int force_get_tbat_internal(struct mtk_battery *gm, bool update)
 	return bat_temperature_val / 10;
 }
 
+/* Internal consumers expect degrees, even on a failed conversion. */
+int force_get_tbat_internal(struct mtk_battery *gm, bool update)
+{
+	int temp = read_tbat(gm, update);
+
+	return temp == INT_MIN ? gm->cur_bat_temp : temp;
+}
+
 int force_get_tbat(struct mtk_battery *gm, bool update)
 {
 	int bat_temperature_val = 0;
@@ -760,6 +785,7 @@ int gauge_get_property(enum gauge_property gp,
 	struct mtk_gauge *gauge;
 	struct power_supply *psy;
 	struct mtk_gauge_sysfs_field_info *attr;
+	int ret;
 
 	psy = power_supply_get_by_name("mtk-gauge");
 	if (psy == NULL)
@@ -768,20 +794,15 @@ int gauge_get_property(enum gauge_property gp,
 	gauge = (struct mtk_gauge *)power_supply_get_drvdata(psy);
 	attr = gauge->attr;
 
-	if (attr == NULL) {
-		bm_err("%s attr =NULL\n", __func__);
-		return -ENODEV;
-	}
-	if (attr[gp].prop == gp) {
-		mutex_lock(&gauge->ops_lock);
-		attr[gp].get(gauge, &attr[gp], val);
-		mutex_unlock(&gauge->ops_lock);
+	if (!attr || attr[gp].prop != gp || !attr[gp].get) {
+		ret = -ENOTSUPP;
 	} else {
-		bm_err("%s gp:%d idx error\n", __func__, gp);
-		return -ENOTSUPP;
+		mutex_lock(&gauge->ops_lock);
+		ret = attr[gp].get(gauge, &attr[gp], val);
+		mutex_unlock(&gauge->ops_lock);
 	}
-
-	return 0;
+	power_supply_put(psy);
+	return ret;
 }
 
 int gauge_get_int_property(enum gauge_property gp)
@@ -1291,7 +1312,7 @@ void fg_custom_init_from_dts(struct platform_device *dev,
 {
 	struct device_node *np = dev->dev.of_node;
 	unsigned int val;
-	int bat_id, multi_battery, active_table, i, j, ret, column;
+	int bat_id, multi_battery = 0, active_table = 0, i, j, ret, column;
 	char node_name[128];
 	struct fuel_gauge_custom_data *fg_cust_data;
 	struct fuel_gauge_table_custom_data *fg_table_cust_data;
@@ -3133,7 +3154,9 @@ int battery_init(struct platform_device *pdev)
 	fg_check_bootmode(&pdev->dev, gm);
 	fg_check_lk_swocv(&pdev->dev, gm);
 	fg_custom_init_from_header(gm);
-	//fg_custom_init_from_dts(pdev, gm);
+#ifdef MID7021_GAUGE
+	fg_custom_init_from_dts(pdev, gm);
+#endif
 
 	gauge_coulomb_service_init(gm);
 	gm->coulomb_plus.callback = fg_coulomb_int_h_handler;

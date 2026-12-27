@@ -170,3 +170,7 @@ CFLAGS_hl7005.o += -I$(srctree)/drivers/misc/mediatek/include/mt-plat
 CFLAGS_hl7005.o += -I$(srctree)/drivers/misc/mediatek/base/power/include
 CFLAGS_hl7005.o += -I$(srctree)/drivers/misc/mediatek/pmic/include
 CFLAGS_hl7005.o += -I$(srctree)/drivers/misc/mediatek/include/mt-plat/v1
+
+ifeq ($(CONFIG_ARCH_MTK_PROJECT),"mid7021_mq_32")
+CFLAGS_mtk_battery.o += -DMID7021_GAUGE
+endif
