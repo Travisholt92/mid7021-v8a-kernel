@@ -1691,6 +1691,12 @@ kalIndicateStatusAndComplete(IN struct GLUE_INFO
 #endif
 				cfg80211_roamed(prDevHandler,
 					&rRoamInfo, GFP_KERNEL);
+#if KERNEL_VERSION(4, 19, 0) <= CFG80211_VERSION_CODE
+				if (pvBuf && u4BufLen == sizeof(uint8_t) &&
+				    *(uint8_t *)pvBuf)
+					cfg80211_port_authorized(prDevHandler,
+								 arBssid, GFP_KERNEL);
+#endif
 #else
 				cfg80211_roamed_bss(
 					prDevHandler,
