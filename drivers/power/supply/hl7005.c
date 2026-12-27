@@ -61,7 +61,13 @@ static const u32 eta6937_iinlim2_ua[] = {
 	5000000,
 };
 
+struct hl7005_droop {
+	u32 ceiling_ua;
+	u8 low, high;
+};
+
 struct hl7005_info {
+	struct hl7005_droop droop;
 	struct charger_device *chg_dev;
 	struct charger_properties chg_props;
 	struct device *dev;
@@ -679,6 +685,11 @@ static int hl7005_do_event(struct charger_device *chg_dev,
 	return 0;
 }
 
+static void hl7005_reset_window(struct hl7005_info *info)
+{
+	info->droop = (struct hl7005_droop){};
+}
+
 static int hl7005_enable_charging(struct charger_device *chg_dev, bool enable)
 {
 	struct hl7005_info *info = g_info;
@@ -700,6 +711,7 @@ static int hl7005_enable_charging(struct charger_device *chg_dev, bool enable)
 		info->profile = 0;
 		eta6937_set_cd(info, 1);
 		info->charge_enabled = false;
+		hl7005_reset_window(info);
 		ret = hl7005_update_bits(HL7005_CON1, BIT(CON1_CE_SHIFT),
 					  BIT(CON1_CE_SHIFT));
 		goto out;
@@ -709,6 +721,8 @@ static int hl7005_enable_charging(struct charger_device *chg_dev, bool enable)
 		ret = hcn37_expect(HL7005_CON1, 7, 0);
 	if (!ret) {
 		eta6937_set_cd(info, 0);
+		if (!info->charge_enabled)
+			hl7005_reset_window(info);
 		info->charge_enabled = true;
 	}
 out:
@@ -740,22 +754,98 @@ static int hl7005_get_current(struct charger_device *chg_dev, u32 *ichg_ua)
 	return eta6937_get_charge_current_ua(ichg_ua);
 }
 
+/* The MT6357 provider returns divider-corrected mV on this 4.19 tree.
+ * Read it directly, not through the battery or master-charger supplies.
+ */
+static int hl7005_vbus_mv(void)
+{
+	struct power_supply *psy;
+	union power_supply_propval val;
+	int ret;
+
+	psy = power_supply_get_by_name("mtk_charger_type");
+	if (!psy)
+		return -ENODEV;
+	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	power_supply_put(psy);
+	if (ret)
+		return ret;
+	return val.intval > 0 ? val.intval : -ENODATA;
+}
+
+/* Retain the VINDPM nibble. With the board's initial setting this
+ * produces the OEM REG07=0x0a. Never raise an already lower input limit.
+ */
+static int hl7005_limit_input(void)
+{
+	u32 actual;
+	int ret = eta6937_get_input_current_ua(&actual);
+
+	if (ret || actual < 800000)
+		return ret;
+	ret = hl7005_update_bits(HL7005_CON7, 0x0f, 0x0a);
+	if (!ret)
+		ret = eta6937_get_input_current_ua(&actual);
+	if (ret)
+		return ret;
+	return actual == 800000 ? 0 : -EIO;
+}
+
+/* hkh20260609, hl7005_set_current at c0b16188. Each side accumulates
+ * independently. The first to reach three wins until charging restarts.
+ * Called under mode_lock after programming this cycle's battery current.
+ */
+static int hl7005_sample_vbus(struct hl7005_info *info, u32 ua)
+{
+	struct hl7005_droop *d = &info->droop;
+	int threshold = info->identity == MID7021_HCN_ID ? 4700 : 4590;
+	int mv, ret;
+
+	if (!info->charge_enabled || ua <= 650000 || d->ceiling_ua)
+		return 0;
+	mv = hl7005_vbus_mv();
+	if (mv < 0)
+		return mv;
+	if (mv < threshold) {
+		if (++d->low < 3)
+			return 0;
+		if (info->identity == MID7021_HCN_ID) {
+			ret = hl7005_limit_input();
+			if (ret)
+				return ret;
+		}
+		d->ceiling_ua = 950000;
+	} else {
+		if (++d->high < 3)
+			return 0;
+		d->ceiling_ua = 1500000;
+	}
+	pr_info_ratelimited("primary_chg REG03=%02x VBUS=%d mV low=%u high=%u ceiling=%u uA\\n",
+			    info->identity, mv, d->low, d->high, d->ceiling_ua);
+	return 0;
+}
+
 static int program_current(u32 ichg_ua)
 {
+	struct hl7005_info *info = g_info;
 	u32 actual;
 	int ret;
 
-	if (g_info && g_info->identity == MID7021_HCN_ID) {
-		if (ichg_ua > 2000000)
-			return -ERANGE;
-		ret = eta6937_set_charge_current_ua(ichg_ua);
-		if (!ret)
-			ret = eta6937_get_charge_current_ua(&actual);
+	if (info->identity == MID7021_HCN_ID && ichg_ua > 2000000)
+		return -ERANGE;
+	if (info->droop.ceiling_ua && ichg_ua > info->droop.ceiling_ua)
+		ichg_ua = info->droop.ceiling_ua;
+	ret = eta6937_set_charge_current_ua(ichg_ua);
+	if (ret)
+		return ret;
+	if (info->identity == MID7021_HCN_ID) {
+		ret = eta6937_get_charge_current_ua(&actual);
 		if (ret)
 			return ret;
-		return actual <= ichg_ua ? 0 : -ERANGE;
+		if (actual > ichg_ua)
+			return -ERANGE;
 	}
-	return eta6937_set_charge_current_ua(ichg_ua);
+	return hl7005_sample_vbus(info, ichg_ua);
 }
 
 static int hl7005_get_input_current(struct charger_device *chg_dev,
@@ -772,8 +862,19 @@ static int program_input_current(u32 aicr_ua)
 	u32 actual;
 	int ret;
 
-	if (g_info && g_info->identity == MID7021_HCN_ID && aicr_ua > 1500000)
-		return -ERANGE;
+	if (g_info->identity == MID7021_HCN_ID) {
+		if (aicr_ua > 1500000)
+			return -ERANGE;
+		/* Basic reissues AICR on each poll. Preserve the droop clamp
+		 * across polls, including a later return from a tighter limit.
+		 */
+		if (g_info->droop.ceiling_ua == 950000 && aicr_ua >= 800000) {
+			ret = hl7005_update_bits(HL7005_CON7, 0x0f, 0x0a);
+			if (ret)
+				return ret;
+			return hcn37_expect(HL7005_CON7, 0x0f, 0x0a);
+		}
+	}
 	ret = eta6937_set_input_current_ua(aicr_ua);
 
 	if (ret)
@@ -808,6 +909,7 @@ static int program_profile(u8 field, int (*set)(u32), u32 value)
 		eta6937_set_cd(info, 1);
 		info->profile = 0;
 		info->charge_enabled = false;
+		hl7005_reset_window(info);
 	} else {
 		info->profile |= field;
 	}
@@ -949,6 +1051,7 @@ static int mid7021_boost(struct hl7005_info *info, bool enable)
 	eta6937_set_cd(info, 1);
 	enable_boost_polling(false);
 	info->profile = 0;
+	hl7005_reset_window(info);
 	ret = hl7005_update_bits(HL7005_CON1, 7, enable ? 5 : 4);
 	if (!ret)
 		ret = hl7005_update_bits(HL7005_CON2, 1, enable);
@@ -1137,6 +1240,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 	info->polling_interval = 20;
 	info->polling_enabled = false;
 	info->charge_enabled = false;
+	hl7005_reset_window(info);
 
 	/*
 	 * Registration is intentionally last so every preceding failure
@@ -1175,6 +1279,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 err_disable:
 	eta6937_set_cd(info, 1);
 	info->charge_enabled = false;
+	hl7005_reset_window(info);
 
 err_release_client:
 	hl7005_release_client(client);
@@ -1195,6 +1300,7 @@ static int hl7005_driver_remove(struct i2c_client *client)
 	mid7021_boost(info, false);
 	eta6937_set_cd(info, 1);
 	info->charge_enabled = false;
+	hl7005_reset_window(info);
 	info->polling_enabled = false;
 
 	alarm_cancel(&info->otg_timer);
