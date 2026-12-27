@@ -24,6 +24,7 @@ int disp_pwm_set_backlight_cmdq(enum disp_pwm_id_t id,
 	int level_1024, void *cmdq);
 
 int disp_pwm_set_max_backlight(enum disp_pwm_id_t id, unsigned int level_1024);
+void disp_pwm_set_panel_limit(const char *name);
 int disp_pwm_get_max_backlight(enum disp_pwm_id_t id);
 
 /* For backward compatible */

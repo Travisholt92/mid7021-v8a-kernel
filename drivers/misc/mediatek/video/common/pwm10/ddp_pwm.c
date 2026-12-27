@@ -520,12 +520,47 @@ int disp_pwm_set_max_backlight(enum disp_pwm_id_t id, unsigned int level_1024)
 	return 0;
 }
 
+/* The four ODM entries share resources. Only the name selected by LK
+ * identifies the active panel. Keep the panel cap separate from cooling.
+ */
+static atomic_t panel_limit = ATOMIC_INIT(1023);
+
+static int panel_pwm_limit(u32 level)
+{
+	/* hcn_disp_bls_set_max_backlight, c089cfcc. Avoid underflow at zero. */
+	if (level > 255)
+		return -EINVAL;
+	return level ? 4 * level - 1 : 0;
+}
+
+void disp_pwm_set_panel_limit(const char *name)
+{
+	struct device_node *np;
+	u32 level;
+	int limit;
+
+	if (!name)
+		return;
+	np = of_find_compatible_node(NULL, NULL, name);
+	if (!np)
+		return;
+	if (of_device_is_available(np) &&
+	    !of_property_read_u32(np, "max-brightness", &level)) {
+		limit = panel_pwm_limit(level);
+		if (limit >= 0) {
+			atomic_set(&panel_limit, limit);
+			atomic_set(&g_pwm_is_change_state[index_of_pwm(disp_pwm_get_main())], 1);
+		}
+	}
+	of_node_put(np);
+}
+
 int disp_pwm_get_max_backlight(enum disp_pwm_id_t id)
 {
 #ifndef CONFIG_FPGA_EARLY_PORTING
 	int index = index_of_pwm(id);
 
-	return atomic_read(&g_pwm_max_backlight[index]);
+	return min(atomic_read(&g_pwm_max_backlight[index]), atomic_read(&panel_limit));
 #else
 	return 1023;
 #endif

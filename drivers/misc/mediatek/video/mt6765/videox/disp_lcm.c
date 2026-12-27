@@ -18,7 +18,9 @@
 #if defined(MTK_LCM_DEVICE_TREE_SUPPORT)
 #include <linux/of.h>
 #endif
-#define TINNO_GPIO_CHECK 1
+#include <ddp_pwm.h>
+/* GPIO248 belongs to the reference board. The selected LCM owns GPIO172. */
+#define TINNO_GPIO_CHECK 0
 #if TINNO_GPIO_CHECK
 struct delayed_work tinno_gpio_check_work;
 static struct workqueue_struct *tinno_gpio_check_wq;
@@ -1223,6 +1225,7 @@ struct disp_lcm_handle *disp_lcm_probe(char *plcm_name,
 	if ((lcm_id == LCM_INTERFACE_NOTDEFINED) || lcm_id == plcm->lcm_if_id) {
 		plcm->lcm_original_width = plcm->params->width;
 		plcm->lcm_original_height = plcm->params->height;
+		disp_pwm_set_panel_limit(plcm->drv->name);
 		_dump_lcm_info(plcm);
 		return plcm;
 	}
