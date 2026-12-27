@@ -142,6 +142,7 @@ bool mid7021_extcon_active(void)
 	return READ_ONCE(mid7021_managed);
 }
 
+#ifdef CONFIG_TCPC_CLASS
 static void mid7021_port_work(struct work_struct *work)
 {
 	struct mtk_extcon_info *e = container_of(work, struct mtk_extcon_info, port_work);
@@ -161,6 +162,7 @@ static void mid7021_port_work(struct work_struct *work)
 	}
 	mtk_usb_extcon_set_role(e, role);
 }
+#endif
 
 static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 				unsigned long event, void *data)
@@ -176,10 +178,12 @@ static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 	if (event != PSY_EVENT_PROP_CHANGED || psy != extcon->usb_psy)
 		return NOTIFY_DONE;
 
+#ifdef CONFIG_TCPC_CLASS
 	if (mid7021_wusb(extcon->tcpc_dev)) {
 		queue_work(extcon->extcon_wq, &extcon->port_work);
 		return NOTIFY_OK;
 	}
+#endif
 
 	ret = power_supply_get_property(psy,
 				POWER_SUPPLY_PROP_ONLINE, &pval);
@@ -688,6 +692,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 		goto err_role;
 	}
 
+#ifdef CONFIG_TCPC_CLASS
 	if (of_property_read_bool(dev->of_node, "mediatek,bypss-typec-sink")) {
 		struct tcpc_device *p = tcpc_dev_get_by_name("type_c_port0");
 
@@ -728,6 +733,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 			return 0;
 		}
 	}
+#endif
 
 	extcon->c_role = DUAL_PROP_DR_DEVICE;
 
@@ -775,6 +781,7 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+#ifdef CONFIG_TCPC_CLASS
 	if (mid7021_wusb(extcon->tcpc_dev)) {
 		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
 					   TCP_NOTIFY_TYPE_USB);
@@ -789,6 +796,7 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 		put_device(&extcon->tcpc_dev->dev);
 		usb_role_switch_put(extcon->role_sw);
 	}
+#endif
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
 
@@ -799,10 +807,12 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+#ifdef CONFIG_TCPC_CLASS
 	if (mid7021_wusb(extcon->tcpc_dev)) {
 		mid7021_wusb_vbus(extcon->tcpc_dev, NULL);
 		return;
 	}
+#endif
 	if (extcon->c_role == DUAL_PROP_DR_HOST) {
 		dev_info(extcon->dev, "set host vbus off when shutdown\n");
 		mtk_usb_extcon_set_vbus(extcon, false);
