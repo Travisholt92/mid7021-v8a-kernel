@@ -27,20 +27,10 @@
 #include "mtk_charger.h"
 #include "hl7005.h"
 
-#define ETA6937_DEVICE_ID_MASK		0xf8
-/* Observed on the actual MID7021 part: REG03=0x37 (vendor 1, PN 2, rev 7);
- * (0x37 & 0xf8) == 0x30. The ETA6937 datasheet's 0x50 did not match this
- * silicon (likely an HCN second-source variant). Identity is verified by
- * a live i2c read of this register; the charge regulation is bounded
- * independently by REG04/05 (current) + CON2 (CV) + REG06 (safety ceiling).
- */
-#define ETA6937_DEVICE_ID		0x30
-
+/* Stock has four distinct REG03 cases. 0x53 is NOT the 0x54 path. */
+#define MID7021_HCN_ID			0x37
+#define MID7021_ETA_ID			0x54
 #define ETA6937_SAFETY_VALUE		0x8a
-
-#define ETA6937_DEFAULT_CV_UV		4400000U
-#define ETA6937_DEFAULT_ICHG_UA		2000000U
-#define ETA6937_DEFAULT_IINLIM_UA	800000U
 
 #define ETA6937_MIN_ICHG_UA		550000U
 #define ETA6937_MAX_ICHG_UA		3050000U
@@ -50,7 +40,7 @@
 #define ETA6937_MAX_CV_UV		4440000U
 #define ETA6937_CV_STEP_UV		20000U
 
-#define ETA6937_DUMP_LAST_REG		0x0b
+#define ETA6937_DUMP_LAST_REG		HL7005_CON7
 
 static const u32 eta6937_iinlim1_ua[] = {
 	100000,
@@ -179,52 +169,21 @@ static int eta6937_read_identity(u8 *identity)
 	return ret;
 }
 
-static int eta6937_program_safety_register(struct device *dev)
+/* Leave the bootloader's write-once safety ceiling untouched. */
+static int eta6937_check_safety_register(struct device *dev)
 {
 	u8 value;
 	int ret;
 
-	/*
-	 * REG06 is write-once after reset and must be the first register write.
-	 *
-	 * IMCHG[3:0] = 1000b:
-	 *   550mA + (8 * 200mA) = 2150mA, safely above the 2A policy.
-	 *
-	 * VMREG[3:0] = 1010b:
-	 *   4.20V + (10 * 20mV) = 4.40V.
-	 *
-	 * Therefore REG06 = (0x8 << 4) | 0xA = 0x8A.
-	 */
 	mutex_lock(&hl7005_i2c_access);
-
-	ret = hl7005_write_byte(HL7005_CON6, ETA6937_SAFETY_VALUE);
-	if (ret < 0)
-		goto out;
-
 	ret = hl7005_read_byte(HL7005_CON6, &value);
-
-out:
 	mutex_unlock(&hl7005_i2c_access);
-
 	if (ret < 0)
 		return ret;
-
-	/*
-	 * A bootloader may already have consumed the write-once register, so
-	 * accept another latched value only if it cannot clamp 2A or 4.4V.
-	 */
-	if ((value >> 4) < 8 || (value & 0x0f) < 0x0a) {
-		dev_err(dev,
-			"unsafe locked safety register: REG06=0x%02x\n",
-			value);
+	if (value != ETA6937_SAFETY_VALUE) {
+		dev_err(dev, "unverified safety register REG06=0x%02x\n", value);
 		return -EPERM;
 	}
-
-	if (value != ETA6937_SAFETY_VALUE)
-		dev_warn(dev,
-			 "REG06 already latched at safe value 0x%02x\n",
-			 value);
-
 	return 0;
 }
 
@@ -233,7 +192,7 @@ static int eta6937_set_cv_uv(u32 cv_uv)
 	u8 code;
 
 	if (cv_uv < ETA6937_MIN_CV_UV)
-		cv_uv = ETA6937_MIN_CV_UV;
+		return -ERANGE;
 	else if (cv_uv > ETA6937_MAX_CV_UV)
 		cv_uv = ETA6937_MAX_CV_UV;
 
@@ -307,8 +266,8 @@ static int eta6937_set_charge_current_ua(u32 requested_ua)
 	u8 code;
 	int ret;
 
-	if (requested_ua <= ETA6937_MIN_ICHG_UA) {
-		code = 0;
+	if (requested_ua < ETA6937_MIN_ICHG_UA) {
+		return -ERANGE;
 	} else if (requested_ua >= ETA6937_MAX_ICHG_UA) {
 		code = 25;
 	} else {
@@ -421,6 +380,10 @@ static int eta6937_set_input_current_ua(u32 requested_ua)
 
 	mutex_lock(&hl7005_i2c_access);
 
+	if (requested_ua < eta6937_iinlim1_ua[0]) {
+		ret = -ERANGE;
+		goto out;
+	}
 	if (requested_ua >= 1200000) {
 		code = 3;
 
@@ -437,7 +400,7 @@ static int eta6937_set_input_current_ua(u32 requested_ua)
 			goto out;
 
 		/*
-		 * Preserve VINDPM[6:3] and replace only EN_ILIM2 plus
+		 * Preserve VINDPM (REG07 bits 7:4) and replace EN_ILIM2 plus
 		 * IIN_LIMIT_2[2:0].
 		 */
 		new_reg7 = reg7 &
@@ -524,35 +487,15 @@ static int eta6937_hw_init(struct hl7005_info *info)
 	u8 control_value;
 	int ret;
 
-	/* This must remain the first register write after identity checking. */
-	ret = eta6937_program_safety_register(info->dev);
-	if (ret < 0)
-		/*
-		 * Non-fatal: a bootloader-latched safety register stays as its
-		 * (safe) latched value; the actual charge current/voltage are
-		 * bounded by REG04/05 + CON2 which we set below.
-		 */
-		dev_warn(info->dev,
-			"safety register not in preferred state (%d); proceeding\n",
-			ret);
-
-	ret = eta6937_set_cv_uv(ETA6937_DEFAULT_CV_UV);
-	if (ret < 0)
-		return ret;
-
-	ret = eta6937_set_charge_current_ua(ETA6937_DEFAULT_ICHG_UA);
-	if (ret < 0)
-		return ret;
-
-	ret = eta6937_set_input_current_ua(ETA6937_DEFAULT_IINLIM_UA);
-	if (ret < 0)
-		return ret;
+	/* Keep CD asserted and CE disabled until policy has programmed
+	 * the actual adapter limit, battery current and CV.
+	 */
 
 	control_mask = BIT(CON1_TE_SHIFT) |
 		       BIT(CON1_CE_SHIFT) |
 		       BIT(CON1_HZ_MODE_SHIFT) |
 		       BIT(CON1_OPA_MODE_SHIFT);
-	control_value = BIT(CON1_TE_SHIFT);
+	control_value = BIT(CON1_TE_SHIFT) | BIT(CON1_CE_SHIFT);
 
 	ret = hl7005_update_bits(HL7005_CON1,
 				 control_mask, control_value);
@@ -616,19 +559,9 @@ static int hl7005_parse_dt(struct hl7005_info *info)
 	if (gpio == -EPROBE_DEFER)
 		return gpio;
 
-	if (gpio_is_valid(gpio)) {
-		info->cd_gpio = gpio;
-	} else {
-		/*
-		 * Non-fatal: charging is also gated by the CON1 CE bit, so a
-		 * missing/pinctrl-owned CD pin must not block the charger.
-		 */
-		dev_warn(info->dev,
-			"hl7005,cd_pin invalid (%d); using CE-bit charge control only\n",
-			gpio);
-		info->cd_gpio = -1;
-	}
-
+	if (!gpio_is_valid(gpio))
+		return gpio < 0 ? gpio : -EINVAL;
+	info->cd_gpio = gpio;
 	return 0;
 }
 
@@ -719,7 +652,19 @@ static int hl7005_get_input_current(struct charger_device *chg_dev,
 static int hl7005_set_input_current(struct charger_device *chg_dev,
 				    u32 aicr_ua)
 {
-	return eta6937_set_input_current_ua(aicr_ua);
+	u32 actual;
+	int ret = eta6937_set_input_current_ua(aicr_ua);
+
+	if (ret)
+		return ret;
+	ret = eta6937_get_input_current_ua(&actual);
+	if (ret)
+		return ret;
+	if (!actual || actual > aicr_ua)
+		return -ERANGE;
+	pr_info_ratelimited("primary_chg input request=%u readback=%u uA\n",
+			    aicr_ua, actual);
+	return 0;
 }
 
 static int hl7005_get_charging_status(struct charger_device *chg_dev,
@@ -740,6 +685,32 @@ static int hl7005_get_charging_status(struct charger_device *chg_dev,
 
 	*is_done = (((value >> CON0_STAT_SHIFT) & CON0_STAT_MASK) == 2);
 	return 0;
+}
+
+int hl7005_charge_status(void)
+{
+	int status = POWER_SUPPLY_STATUS_UNKNOWN;
+	u8 value;
+
+	mutex_lock(&hl7005_probe_lock);
+	if (g_info) {
+		mutex_lock(&hl7005_i2c_access);
+		if (!hl7005_read_byte(HL7005_CON0, &value)) {
+			switch ((value >> CON0_STAT_SHIFT) & CON0_STAT_MASK) {
+			case 1:
+				status = POWER_SUPPLY_STATUS_CHARGING;
+				break;
+			case 2:
+				status = POWER_SUPPLY_STATUS_FULL;
+				break;
+			default:
+				status = POWER_SUPPLY_STATUS_NOT_CHARGING;
+			}
+		}
+		mutex_unlock(&hl7005_i2c_access);
+	}
+	mutex_unlock(&hl7005_probe_lock);
+	return status;
 }
 
 static int hl7005_reset_watch_dog_timer(struct charger_device *chg_dev)
@@ -872,9 +843,6 @@ static int hl7005_driver_probe(struct i2c_client *client,
 
 	info->dev = &client->dev;
 
-	ret = hl7005_parse_dt(info);
-	if (ret < 0)
-		return ret;
 
 	/*
 	 * The implementation is deliberately single-instance because
@@ -903,32 +871,53 @@ static int hl7005_driver_probe(struct i2c_client *client,
 		goto err_release_client;
 	}
 
-	if ((identity & ETA6937_DEVICE_ID_MASK) != ETA6937_DEVICE_ID) {
-		dev_err(&client->dev,
-			"identity mismatch: REG03=0x%02x expected 0x50/0xf8\n",
-			identity);
+	if (!of_device_is_compatible(client->dev.of_node, "hcn,eta6937")) {
 		ret = -ENODEV;
 		goto err_release_client;
 	}
+
+	if (identity == MID7021_HCN_ID) {
+		u8 legacy, safety, ext;
+
+		/* The OEM groups 0x37 with 0x54 for current selection, but
+		 * uses a different startup sequence and droop policy. Collect
+		 * raw evidence before any GPIO action or charger writes.
+		 */
+		ret = hl7005_read_byte(HL7005_CON1, &legacy);
+		if (!ret)
+			ret = hl7005_read_byte(HL7005_CON6, &safety);
+		if (!ret)
+			ret = hl7005_read_byte(HL7005_CON7, &ext);
+		if (!ret)
+			dev_info(&client->dev,
+				 "stock variant REG03=37 REG01=%02x REG06=%02x REG07=%02x (read only)\n",
+				 legacy, safety, ext);
+		else
+			dev_warn(&client->dev, "REG03=37 diagnostic read failed: %d\n", ret);
+		ret = ret ?: -EOPNOTSUPP;
+		goto err_release_client;
+	}
+	if (identity != MID7021_ETA_ID) {
+		dev_err(&client->dev, "unsupported charger REG03=0x%02x\n", identity);
+		ret = -ENODEV;
+		goto err_release_client;
+	}
+	ret = hl7005_parse_dt(info);
+	if (ret < 0)
+		goto err_release_client;
+
+	ret = eta6937_check_safety_register(info->dev);
+	if (ret)
+		goto err_release_client;
 
 	/*
 	 * Request CD initially high so the physical charger remains disabled
 	 * until all safety, CV, current, and input-limit fields are valid.
 	 */
-	if (gpio_is_valid(info->cd_gpio)) {
-		ret = devm_gpio_request_one(&client->dev, info->cd_gpio,
-					    GPIOF_OUT_INIT_HIGH, "eta6937-cd");
-		if (ret < 0) {
-			/*
-			 * Non-fatal: MTK pinctrl may already own this pin. The
-			 * CON1 CE bit still gates charging, so don't block.
-			 */
-			dev_warn(&client->dev,
-				"CD GPIO %d request failed (%d); CE-bit control only\n",
-				info->cd_gpio, ret);
-			info->cd_gpio = -1;
-		}
-	}
+	ret = devm_gpio_request_one(&client->dev, info->cd_gpio,
+				    GPIOF_OUT_INIT_HIGH, "eta6937-cd");
+	if (ret < 0)
+		goto err_release_client;
 
 	ret = eta6937_hw_init(info);
 	if (ret < 0) {
@@ -943,10 +932,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 	INIT_WORK(&info->otg_kick_work, usbotg_boost_kick_work);
 	info->polling_interval = 20;
 	info->polling_enabled = false;
-	info->charge_enabled = true;
-
-	/* All safety-critical registers are valid before CD is deasserted. */
-	eta6937_set_cd(info, 0);
+	info->charge_enabled = false;
 
 	/*
 	 * Registration is intentionally last so every preceding failure
@@ -964,7 +950,9 @@ static int hl7005_driver_probe(struct i2c_client *client,
 	}
 
 	i2c_set_clientdata(client, info);
+	mutex_lock(&hl7005_probe_lock);
 	g_info = info;
+	mutex_unlock(&hl7005_probe_lock);
 
 	dev_info(&client->dev,
 		 "ETA6937 detected: REG03=0x%02x, registered primary_chg\n",
