@@ -71,6 +71,7 @@ struct hl7005_info {
 	unsigned int polling_interval;
 	bool polling_enabled;
 	bool charge_enabled;
+	u8 profile;
 	bool boost;
 	bool stopping;
 	struct mutex mode_lock;
@@ -691,7 +692,12 @@ static int hl7005_enable_charging(struct charger_device *chg_dev, bool enable)
 		ret = enable ? -EBUSY : 0;
 		goto out;
 	}
+	if (enable && info->profile != 7) {
+		ret = -EAGAIN;
+		goto out;
+	}
 	if (!enable) {
+		info->profile = 0;
 		eta6937_set_cd(info, 1);
 		info->charge_enabled = false;
 		ret = hl7005_update_bits(HL7005_CON1, BIT(CON1_CE_SHIFT),
@@ -710,7 +716,7 @@ out:
 	return ret;
 }
 
-static int hl7005_set_cv_voltage(struct charger_device *chg_dev, u32 cv_uv)
+static int program_cv_voltage(u32 cv_uv)
 {
 	int ret;
 
@@ -734,7 +740,7 @@ static int hl7005_get_current(struct charger_device *chg_dev, u32 *ichg_ua)
 	return eta6937_get_charge_current_ua(ichg_ua);
 }
 
-static int hl7005_set_current(struct charger_device *chg_dev, u32 ichg_ua)
+static int program_current(u32 ichg_ua)
 {
 	u32 actual;
 	int ret;
@@ -761,8 +767,7 @@ static int hl7005_get_input_current(struct charger_device *chg_dev,
 	return eta6937_get_input_current_ua(aicr_ua);
 }
 
-static int hl7005_set_input_current(struct charger_device *chg_dev,
-				    u32 aicr_ua)
+static int program_input_current(u32 aicr_ua)
 {
 	u32 actual;
 	int ret;
@@ -781,6 +786,49 @@ static int hl7005_set_input_current(struct charger_device *chg_dev,
 	pr_info_ratelimited("primary_chg input request=%u readback=%u uA\n",
 			    aicr_ua, actual);
 	return 0;
+}
+
+/* Even a direct charger-class enable must wait for all three successful
+ * setters since the last disable, mode change or failed programming step.
+ */
+static int program_profile(u8 field, int (*set)(u32), u32 value)
+{
+	struct hl7005_info *info = g_info;
+	int ret;
+
+	if (!info)
+		return -ENODEV;
+	mutex_lock(&info->mode_lock);
+	if (info->boost || info->stopping) {
+		ret = -EBUSY;
+		goto out;
+	}
+	ret = set(value);
+	if (ret) {
+		eta6937_set_cd(info, 1);
+		info->profile = 0;
+		info->charge_enabled = false;
+	} else {
+		info->profile |= field;
+	}
+out:
+	mutex_unlock(&info->mode_lock);
+	return ret;
+}
+
+static int hl7005_set_input_current(struct charger_device *dev, u32 ua)
+{
+	return program_profile(BIT(0), program_input_current, ua);
+}
+
+static int hl7005_set_current(struct charger_device *dev, u32 ua)
+{
+	return program_profile(BIT(1), program_current, ua);
+}
+
+static int hl7005_set_cv_voltage(struct charger_device *dev, u32 uv)
+{
+	return program_profile(BIT(2), program_cv_voltage, uv);
 }
 
 static int hl7005_get_charging_status(struct charger_device *chg_dev,
@@ -900,7 +948,7 @@ static int mid7021_boost(struct hl7005_info *info, bool enable)
 	}
 	eta6937_set_cd(info, 1);
 	enable_boost_polling(false);
-	info->boost = false;
+	info->profile = 0;
 	ret = hl7005_update_bits(HL7005_CON1, 7, enable ? 5 : 4);
 	if (!ret)
 		ret = hl7005_update_bits(HL7005_CON2, 1, enable);
@@ -914,8 +962,8 @@ static int mid7021_boost(struct hl7005_info *info, bool enable)
 			hl7005_update_bits(HL7005_CON2, 1, 0);
 		goto out;
 	}
+	info->boost = enable;
 	if (enable) {
-		info->boost = true;
 		eta6937_set_cd(info, 0);
 		enable_boost_polling(true);
 	}
@@ -1106,7 +1154,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 	}
 
 	ret = mid7021_register_vbus(info);
-	if (ret && ret != -ENODEV) {
+	if (ret && (identity == MID7021_HCN_ID || ret != -ENODEV)) {
 		charger_device_unregister(info->chg_dev);
 		goto err_disable;
 	}
@@ -1197,6 +1245,7 @@ MODULE_DEVICE_TABLE(of, hl7005_of_match);
 static struct i2c_driver hl7005_driver = {
 	.driver = {
 		.name = "hl7005",
+		.suppress_bind_attrs = true,
 		.of_match_table = of_match_ptr(hl7005_of_match),
 	},
 	.probe = hl7005_driver_probe,
