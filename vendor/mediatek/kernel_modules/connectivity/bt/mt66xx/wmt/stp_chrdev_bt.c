@@ -62,6 +62,7 @@ static wait_queue_head_t inq;
 static DECLARE_WAIT_QUEUE_HEAD(BT_wq);
 static INT32 flag;
 static INT32 bt_ftrace_flag;
+static DEFINE_SEMAPHORE(bt_on_mtx);
 static bool btonflag = 0;
 UINT32 gBtDbgLevel = BT_LOG_INFO;
 struct bt_dbg_st g_bt_dbg_st;
@@ -747,9 +748,12 @@ static void pm_qos_release(struct work_struct *pwork)
 
 static int BT_open(struct inode *inode, struct file *file)
 {
-	if(btonflag) {
+	int ret = -EIO;
+
+	down(&bt_on_mtx);
+	if (btonflag) {
 		BT_LOG_PRT_WARN("BT already on!\n");
-		return -EIO;
+		goto out;
 	}
 
 	if (g_bt_trace_pt)
@@ -759,7 +763,7 @@ static int BT_open(struct inode *inode, struct file *file)
 	/* Turn on BT */
 	if (mtk_wcn_wmt_func_on(WMTDRV_TYPE_BT) == MTK_WCN_BOOL_FALSE) {
 		BT_LOG_PRT_WARN("WMT turn on BT fail!\n");
-		return -EIO;
+		goto out;
 	}
 
 	BT_LOG_PRT_INFO("WMT turn on BT OK!\n");
@@ -768,7 +772,27 @@ static int BT_open(struct inode *inode, struct file *file)
 
 		BT_LOG_PRT_ERR("STP is not ready!\n");
 		mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT);
-		return -EIO;
+		goto out;
+	}
+
+	if(pm_qos_support) {
+		down(&qos_ctrl.sem);
+		#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
+		pm_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
+		#else
+		cpu_latency_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
+		#endif
+
+		qos_ctrl.is_hold = FALSE;
+		qos_ctrl.task = create_singlethread_workqueue("pm_qos_task");
+		if (!qos_ctrl.task) {
+			BT_LOG_PRT_ERR("fail to create pm_qos_task");
+			up(&qos_ctrl.sem);
+			mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT);
+			goto out;
+		}
+		INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
+		up(&qos_ctrl.sem);
 	}
 
 	mtk_wcn_stp_set_bluez(0);
@@ -794,32 +818,18 @@ static int BT_open(struct inode *inode, struct file *file)
 #endif
 	bt_dev_dbg_set_state(TRUE);
 
-	if(pm_qos_support) {
-		down(&qos_ctrl.sem);
-		#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 7, 0)
-		pm_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
-		#else
-		cpu_latency_qos_update_request(&qos_req, PM_QOS_DEFAULT_VALUE);
-		#endif
-
-		qos_ctrl.is_hold = FALSE;
-		qos_ctrl.task = create_singlethread_workqueue("pm_qos_task");
-		if (!qos_ctrl.task){
-			BT_LOG_PRT_ERR("fail to create pm_qos_task");
-			return -EIO;
-		}
-		INIT_DELAYED_WORK(&qos_ctrl.work, pm_qos_release);
-		up(&qos_ctrl.sem);
-	}
-
 	bt_pm_notify_register();
 	bthost_debug_init();
 
-	return 0;
+	ret = 0;
+out:
+	up(&bt_on_mtx);
+	return ret;
 }
 
 static int BT_close(struct inode *inode, struct file *file)
 {
+	down(&bt_on_mtx);
 	BT_LOG_PRT_INFO("major %d minor %d (pid %d)\n", imajor(inode), iminor(inode), current->pid);
 	if (g_bt_trace_pt)
 		bt_dbg_tp_evt(TP_ACT_PWR_OFF, 0, 0, NULL);
@@ -859,10 +869,12 @@ static int BT_close(struct inode *inode, struct file *file)
 
 	if (mtk_wcn_wmt_func_off(WMTDRV_TYPE_BT) == MTK_WCN_BOOL_FALSE) {
 		BT_LOG_PRT_ERR("WMT turn off BT fail!\n");
+		up(&bt_on_mtx);
 		return -EIO;	/* Mostly, native program will not check this return value. */
 	}
 
 	BT_LOG_PRT_INFO("WMT turn off BT OK!\n");
+	up(&bt_on_mtx);
 	return 0;
 }
 
