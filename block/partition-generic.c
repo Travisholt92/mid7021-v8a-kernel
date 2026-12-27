@@ -17,6 +17,7 @@
 #include <linux/kmod.h>
 #include <linux/ctype.h>
 #include <linux/genhd.h>
+#include <linux/mmc/partition.h>
 #include <linux/blktrace_api.h>
 
 #include "partitions/check.h"
@@ -350,6 +351,14 @@ struct hd_struct *add_partition(struct gendisk *disk, int partno,
 	p->nr_sects = len;
 	p->partno = partno;
 	p->policy = get_disk_ro(disk);
+#if defined(CONFIG_MACH_MT6765) && IS_BUILTIN(CONFIG_MMC_BLOCK)
+	if (!p->policy) {
+		err = mmc_blk_check_disk_range_wp(disk, start, len);
+		if (err < 0)
+			goto out_free_stats;
+		p->policy = !!err;
+	}
+#endif
 
 	if (info) {
 		struct partition_meta_info *pinfo = alloc_part_info(disk);

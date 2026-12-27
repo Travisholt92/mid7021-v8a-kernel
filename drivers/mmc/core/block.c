@@ -42,6 +42,7 @@
 
 #include <linux/mmc/ioctl.h>
 #include <linux/mmc/card.h>
+#include <linux/mmc/partition.h>
 #include <linux/mmc/host.h>
 #include <linux/mmc/mmc.h>
 #include <linux/mmc/sd.h>
@@ -943,6 +944,116 @@ static inline int mmc_blk_part_switch(struct mmc_card *card,
 	main_md->part_curr = part_type;
 	return ret;
 }
+
+#if defined(CONFIG_MACH_MT6765) && IS_BUILTIN(CONFIG_MMC_BLOCK)
+#define MMC_SEND_WRITE_PROT_TYPE 31
+
+/* Each CMD31 reply describes 32 consecutive groups, low pair first. */
+static int mmc_blk_read_wp(struct mmc_card *card, u32 sector, u8 *buf)
+{
+	struct mmc_request mrq = {};
+	struct mmc_command cmd = {};
+	struct mmc_data data = {};
+	struct scatterlist sg;
+
+	cmd.opcode = MMC_SEND_WRITE_PROT_TYPE;
+	cmd.arg = sector;
+	cmd.flags = MMC_RSP_R1 | MMC_CMD_ADTC;
+	data.blksz = 8;
+	data.blocks = 1;
+	data.flags = MMC_DATA_READ;
+	data.sg = &sg;
+	data.sg_len = 1;
+	sg_init_one(&sg, buf, 8);
+	mmc_set_data_timeout(&data, card);
+	mrq.cmd = &cmd;
+	mrq.data = &data;
+	mmc_wait_for_req(card->host, &mrq);
+	if (cmd.error || data.error)
+		return cmd.error ?: data.error;
+	if (data.bytes_xfered != 8 || R1_STATUS(cmd.resp[0]))
+		return -EIO;
+	return 0;
+}
+
+static int mmc_blk_wp_groups(struct mmc_card *card, sector_t start,
+			     sector_t len, u8 *buf)
+{
+	u32 size = card->wp_grp_size;
+	u64 first, last, group, addr;
+	unsigned int i;
+	bool locked = false, unlocked = false;
+	int err;
+
+	if (!size || !len || start + len - 1 < start)
+		return -EINVAL;
+	first = div_u64(start, size);
+	last = div_u64(start + len - 1, size);
+	if (last > div_u64(U32_MAX, size))
+		return -ERANGE;
+	for (group = first; group <= last; group += 32) {
+		addr = group * size;
+		err = mmc_blk_read_wp(card, addr, buf);
+		if (err)
+			return err;
+		for (i = 0; i < 32 && group + i <= last; i++) {
+			if ((buf[7 - i / 4] >> (2 * (i % 4))) & 3)
+				locked = true;
+			else
+				unlocked = true;
+		}
+	}
+	return locked ? (unlocked ? 1 : 2) : 0;
+}
+
+int mmc_blk_check_disk_range_wp(struct gendisk *disk, sector_t start, sector_t len)
+{
+	struct mmc_blk_data *md;
+	struct mmc_card *card;
+	bool cmdq;
+	u8 *buf;
+	int ret = 0, err;
+
+	if (disk->fops != &mmc_bdops)
+		return 0;
+	md = mmc_blk_get(disk);
+	if (!md)
+		return -ENODEV;
+	card = md->queue.card;
+	/* Boot and RPMB areas do not use the user-area protection map. */
+	if (!card || !mmc_card_mmc(card) || md->part_type ||
+	    !mmc_card_blockaddr(card) || card->ext_csd.rev < 5)
+		goto put;
+
+	buf = kmalloc(8, GFP_KERNEL);
+	if (!buf) {
+		ret = -ENOMEM;
+		goto put;
+	}
+	mmc_get_card(card, NULL);
+	ret = mmc_blk_part_switch(card, md->part_type);
+	if (ret)
+		goto release;
+	cmdq = card->ext_csd.cmdq_en;
+	if (cmdq) {
+		ret = mmc_cmdq_disable(card);
+		if (ret)
+			goto release;
+	}
+	ret = mmc_blk_wp_groups(card, start, len, buf);
+	if (cmdq) {
+		err = mmc_cmdq_enable(card);
+		if (err)
+			ret = err;
+	}
+release:
+	mmc_put_card(card, NULL);
+	kfree(buf);
+put:
+	mmc_blk_put(md);
+	return ret;
+}
+#endif
 
 static int mmc_sd_num_wr_blocks(struct mmc_card *card, u32 *written_blocks)
 {
