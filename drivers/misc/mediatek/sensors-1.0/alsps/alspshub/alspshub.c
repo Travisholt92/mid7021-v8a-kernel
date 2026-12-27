@@ -282,6 +282,7 @@ static void alspshub_init_done_work(struct work_struct *work)
 #endif
 
 	/*Added by TINNO for sensor dev info*/
+#ifdef CONFIG_TINNO_PRODUCT_INFO
 	{
 		struct sensorInfo_t ps_info;
 		int ret = sensor_set_cmd_to_hub(ID_PROXIMITY,
@@ -292,6 +293,7 @@ static void alspshub_init_done_work(struct work_struct *work)
 			FULL_PRODUCT_DEVICE_INFO(ID_PSENSOR, ps_info.name);
 
 	}
+#endif
 
 	if (atomic_read(&obj->scp_init_done) == 0) {
 		pr_err("wait for nvram to set calibration\n");

@@ -405,6 +405,7 @@ static void scp_init_work_done(struct work_struct *work)
 #endif
 
 	/*Added by TINNO for sensor dev info*/
+#ifdef CONFIG_TINNO_PRODUCT_INFO
 	{
 		struct sensorInfo_t acc_info;
 		int ret = sensor_set_cmd_to_hub(ID_ACCELEROMETER,
@@ -415,6 +416,7 @@ static void scp_init_work_done(struct work_struct *work)
 			FULL_PRODUCT_DEVICE_INFO(ID_GSENSOR, acc_info.name);
 
 	}
+#endif
 
 	if (atomic_read(&obj->scp_init_done) == 0) {
 		pr_debug("scp is not ready to send cmd\n");
