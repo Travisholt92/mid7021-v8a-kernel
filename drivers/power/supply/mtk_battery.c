@@ -307,28 +307,6 @@ static int battery_psy_get_property(struct power_supply *psy,
 			val->intval = gm->fixed_uisoc;
 		else
 			val->intval = bs_data->bat_capacity;
-		/* [mid7021] false-0 guard: in normal boot the GM3.0 daemon may
-		 * not have written back a uisoc yet (gm->ui_soc==0) while vbat is
-		 * clearly healthy -> Android healthd false-shutdowns. Bridge with
-		 * a coarse vbat estimate until the daemon delivers; a genuinely
-		 * low vbat (< BAT_VOLTAGE_LOW_BOUND) is left alone so real low-
-		 * battery protection still fires. */
-		if (val->intval <= 0) {
-			int vb = gauge_get_int_property(
-				GAUGE_PROP_BATTERY_VOLTAGE);
-
-			if (vb >= BAT_VOLTAGE_LOW_BOUND) {
-				int est = (vb - BAT_VOLTAGE_LOW_BOUND) / 9;
-
-				if (est > 100)
-					est = 100;
-				if (est < 15)
-					est = 15;
-				val->intval = est;
-				bm_err("[mid7021] cap false-0 guard vbat=%d uisoc=%d soc=%d -> %d\n",
-					vb, gm->ui_soc, gm->soc, est);
-			}
-		}
         #ifdef CONFIG_TINNO_SCC_SUPPORT
         capacity = val->intval;
         #endif  /* CONFIG_TINNO_SCC_SUPPORT */
@@ -359,6 +337,8 @@ static int battery_psy_get_property(struct power_supply *psy,
 		val->intval = bs_data->bat_batt_vol * 1000;
 		break;
 	case POWER_SUPPLY_PROP_TEMP:
+		if (!gm->is_probe_done)
+			return -ENODATA;
 		force_get_tbat(gm, true);
 		val->intval = gm->tbat_precise;
 		break;
@@ -426,78 +406,43 @@ static int battery_psy_get_property(struct power_supply *psy,
 
 static void mtk_battery_external_power_changed(struct power_supply *psy)
 {
-	struct mtk_battery *gm;
-	struct battery_data *bs_data;
-	union power_supply_propval online, status;
-	union power_supply_propval prop_type;
-	int cur_chr_type;
+	struct mtk_battery *gm = psy->drv_data;
+	struct battery_data *bs = &gm->bs_data;
+	union power_supply_propval online, status, type;
+	struct power_supply *src = bs->chg_psy;
 
-	struct power_supply *chg_psy = NULL;
-	int ret;
-
-	gm = psy->drv_data;
-	bs_data = &gm->bs_data;
-	chg_psy = bs_data->chg_psy;
-
-	if (IS_ERR_OR_NULL(chg_psy)) {
-		//chg_psy = devm_power_supply_get_by_phandle(&gm->gauge->pdev->dev,
-		//					   "charger");
-		chg_psy = power_supply_get_by_name("mtk_charger_type");
-		bm_err("%s retry to get chg_psy\n", __func__);
-		bs_data->chg_psy = chg_psy;
-	} else {
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_ONLINE, &online);
-
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_STATUS, &status);
-
-		if (!online.intval)
-			bs_data->bat_status = POWER_SUPPLY_STATUS_DISCHARGING;
-		else {
-			if (status.intval == POWER_SUPPLY_STATUS_NOT_CHARGING)
-				bs_data->bat_status =
-					POWER_SUPPLY_STATUS_NOT_CHARGING;
-			else
-				bs_data->bat_status =
-					POWER_SUPPLY_STATUS_CHARGING;
-			fg_sw_bat_cycle_accu(gm);
-		}
-
-		if (status.intval == POWER_SUPPLY_STATUS_FULL
-			&& gm->b_EOC != true) {
-			bm_err("POWER_SUPPLY_STATUS_FULL\n");
-			gm->b_EOC = true;
-			notify_fg_chr_full(gm);
-		} else
-			gm->b_EOC = false;
-
-		battery_update(gm);
-
-		/* check charger type */
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_USB_TYPE, &prop_type);
-
-		/* plug in out */
-		cur_chr_type = prop_type.intval;
-
-		if (cur_chr_type == POWER_SUPPLY_TYPE_UNKNOWN) {
-			if (gm->chr_type != POWER_SUPPLY_TYPE_UNKNOWN)
-				wakeup_fg_algo(gm, FG_INTR_CHARGER_OUT);
-		} else {
-			if (gm->chr_type == POWER_SUPPLY_TYPE_UNKNOWN)
-				wakeup_fg_algo(gm, FG_INTR_CHARGER_IN);
-		}
-
+	if (IS_ERR_OR_NULL(src)) {
+		src = power_supply_get_by_name("mtk_charger_type");
+		if (IS_ERR_OR_NULL(src))
+			return;
+		bs->chg_psy = src;
+	}
+	if (power_supply_get_property(src, POWER_SUPPLY_PROP_ONLINE, &online) ||
+	    power_supply_get_property(src, POWER_SUPPLY_PROP_USB_TYPE, &type))
+		return;
+	if (!online.intval) {
+		status.intval = POWER_SUPPLY_STATUS_DISCHARGING;
+		type.intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	} else if (power_supply_get_property(src, POWER_SUPPLY_PROP_STATUS, &status)) {
+		status.intval = POWER_SUPPLY_STATUS_UNKNOWN;
 	}
 
-	bm_err("%s event, name:%s online:%d, status:%d, EOC:%d, cur_chr_type:%d old:%d\n",
-		__func__, psy->desc->name, online.intval, status.intval,
-		gm->b_EOC, cur_chr_type, gm->chr_type);
-
-	gm->chr_type = cur_chr_type;
-
+	bs->bat_status = status.intval;
+	if (status.intval == POWER_SUPPLY_STATUS_CHARGING)
+		fg_sw_bat_cycle_accu(gm);
+	if (status.intval == POWER_SUPPLY_STATUS_FULL && !gm->b_EOC)
+		notify_fg_chr_full(gm);
+	gm->b_EOC = status.intval == POWER_SUPPLY_STATUS_FULL;
+	if (type.intval == POWER_SUPPLY_USB_TYPE_UNKNOWN) {
+		if (gm->chr_type != POWER_SUPPLY_USB_TYPE_UNKNOWN)
+			wakeup_fg_algo(gm, FG_INTR_CHARGER_OUT);
+	} else if (gm->chr_type == POWER_SUPPLY_USB_TYPE_UNKNOWN) {
+		wakeup_fg_algo(gm, FG_INTR_CHARGER_IN);
+	}
+	gm->chr_type = type.intval;
+	battery_update(gm);
 }
+
 void battery_service_data_init(struct mtk_battery *gm)
 {
 	struct battery_data *bs_data;
@@ -841,7 +786,7 @@ int gauge_get_property(enum gauge_property gp,
 
 int gauge_get_int_property(enum gauge_property gp)
 {
-	int val;
+	int val = 0;
 
 	gauge_get_property(gp, &val);
 	return val;
@@ -2813,10 +2758,7 @@ static int shutdown_event_handler(struct mtk_battery *gm)
 			polling++;
 			if (duraction.tv_sec >= SHUTDOWN_TIME) {
 				bm_debug("soc zero shutdown\n");
-				if (vbat < BAT_VOLTAGE_LOW_BOUND)
-					kernel_power_off();
-				else
-					bm_err("[mid7021] soc-zero shutdown VETOED vbat=%d (false-empty, soc=0 vbat-healthy)\n", vbat);
+				kernel_power_off();
 				return next_waketime(polling);
 			}
 		} else if (current_soc > 0) {
@@ -2837,10 +2779,7 @@ static int shutdown_event_handler(struct mtk_battery *gm)
 				now, sdd->pre_time[UISOC_ONE_PERCENT]);
 			if (duraction.tv_sec >= SHUTDOWN_TIME) {
 				bm_debug("uisoc one percent shutdown\n");
-				if (vbat < BAT_VOLTAGE_LOW_BOUND)
-					kernel_power_off();
-				else
-					bm_err("[mid7021] uisoc-one shutdown VETOED vbat=%d (false-empty, soc=0 vbat-healthy)\n", vbat);
+				kernel_power_off();
 				return next_waketime(polling);
 			}
 		} else if (now_current > 0 && current_soc > 0) {
