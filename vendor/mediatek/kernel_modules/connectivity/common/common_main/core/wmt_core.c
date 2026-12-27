@@ -1216,16 +1216,9 @@ static INT32 opfunc_pwr_on(P_WMT_OP pWmtOp)
 	iRet = wmt_core_stp_init();
 	if (iRet) {
 		WMT_ERR_FUNC("WMT-CORE: wmt_core_stp_init fail (%d)\n", iRet);
-		osal_assert(0);
-		if (mtk_wcn_stp_assert_flow_get() == 0) {
-			iErrHandle = wmt_core_stp_deinit();
-			if (iErrHandle)
-				WMT_ERR_FUNC("wmt_core_stp_deinit() failed, Err=%d\n", iErrHandle);
-			iErrHandle = opfunc_pwr_off(pWmtOp);
-			if (iErrHandle)
-				WMT_ERR_FUNC("opfunc_pwr_off fail, Err=%d\n", iErrHandle);
-		}
-		return (iErrHandle) ? iErrHandle : iRet;
+		/* Firmware assertion recovery owns transport teardown. */
+		wmt_lib_trigger_assert(WMTDRV_TYPE_WMT, 46);
+		return iRet;
 	}
 
 	WMT_DBG_FUNC("WMT-CORE: WMT [FUNC_ON]\n");
@@ -3587,6 +3580,7 @@ static INT32 opfunc_try_pwr_off(P_WMT_OP pWmtOp)
 	    (gMtkWmtCtx.eDrvStatus[WMTDRV_TYPE_COREDUMP] == DRV_STS_POWER_OFF)) {
 		WMT_INFO_FUNC("WMT-CORE:Fun(%d) [POWER_OFF] and power down chip\n", drvType);
 		mtk_wcn_wmt_system_state_reset();
+		osal_sleep_ms(1);
 		iRet = opfunc_pwr_off(pWmtOp);
 		if (iRet) {
 			WMT_ERR_FUNC("WMT-CORE: wmt_pwr_off fail(%d) when turn off func(%d)\n",
