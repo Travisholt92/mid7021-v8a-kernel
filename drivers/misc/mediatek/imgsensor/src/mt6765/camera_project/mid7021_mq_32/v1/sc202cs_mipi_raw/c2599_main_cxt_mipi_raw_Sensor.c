@@ -351,8 +351,8 @@ static void streaming_control(kal_bool enable)
 	if (enable) {
 		mdelay(10);
 		apply_gain(READ_ONCE(last_gain));
-		mdelay(2);
 	}
+	mdelay(2);
 }
 
 static const u16 addr_data_pair_init_c2599[] = {
