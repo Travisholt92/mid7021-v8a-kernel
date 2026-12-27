@@ -11,6 +11,7 @@
 #include <linux/usb/typec.h>
 
 #include "inc/tcpci_typec.h"
+#include "inc/mid7021-port.h"
 #ifdef CONFIG_MTK_CHARGER
 #include <charger_class.h>
 #ifdef ADAPT_CHARGER_V1
@@ -188,7 +189,8 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 		}
 
 		if (new_state == TYPEC_UNATTACHED) {
-			typec_unregister_partner(rpmd->partner);
+			if (rpmd->partner)
+				typec_unregister_partner(rpmd->partner);
 			rpmd->partner = NULL;
 			if (rpmd->typec_caps.prefer_role == TYPEC_SOURCE) {
 				typec_set_data_role(rpmd->typec_port,
@@ -233,6 +235,7 @@ static int pd_tcp_notifier_call(struct notifier_block *nb,
 					&rpmd->partner_desc);
 			if (IS_ERR(rpmd->partner)) {
 				ret = PTR_ERR(rpmd->partner);
+				rpmd->partner = NULL;
 				dev_notice(rpmd->dev,
 				"%s typec register partner fail(%d)\n",
 					   __func__, ret);
@@ -585,12 +588,17 @@ static int typec_init(struct rt_pd_manager_data *rpmd)
 		rpmd->typec_caps.prefer_role = TYPEC_NO_PREFERRED_ROLE;
 		break;
 	}
+	if (mid7021_wusb(rpmd->tcpc)) {
+		rpmd->typec_caps.pd_revision = 0;
+		goto register_port;
+	}
 	rpmd->typec_caps.try_role = tcpc_typec_try_role;
 	rpmd->typec_caps.dr_set = tcpc_typec_dr_set;
 	rpmd->typec_caps.pr_set = tcpc_typec_pr_set;
 	rpmd->typec_caps.vconn_set = tcpc_typec_vconn_set;
 	rpmd->typec_caps.port_type_set = tcpc_typec_port_type_set;
 
+register_port:
 	rpmd->typec_port = typec_register_port(rpmd->dev, &rpmd->typec_caps);
 	if (IS_ERR(rpmd->typec_port)) {
 		ret = PTR_ERR(rpmd->typec_port);
@@ -621,7 +629,7 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 	rpmd->chg_dev = get_charger_by_name("primary_chg");
 	if (!rpmd->chg_dev) {
 		dev_notice(rpmd->dev, "%s get chg dev fail\n", __func__);
-		ret = -ENODEV;
+		ret = -EPROBE_DEFER;
 		goto err_get_chg_dev;
 	}
 #ifdef ADAPT_CHARGER_V1
@@ -647,7 +655,7 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 	rpmd->tcpc = tcpc_dev_get_by_name("type_c_port0");
 	if (!rpmd->tcpc) {
 		dev_notice(rpmd->dev, "%s get tcpc dev fail\n", __func__);
-		ret = -ENODEV;
+		ret = -EPROBE_DEFER;
 		goto err_get_tcpc_dev;
 	}
 
@@ -671,9 +679,27 @@ static int rt_pd_manager_probe(struct platform_device *pdev)
 		goto err_init_typec;
 	}
 
+	/* Drain old events before taking a snapshot for a cable present at boot. */
+	if (mid7021_wusb(rpmd->tcpc)) {
+		tcpci_lock_typec(rpmd->tcpc);
+		flush_workqueue(rpmd->tcpc->evt_wq);
+	}
 	rpmd->pd_nb.notifier_call = pd_tcp_notifier_call;
 	ret = register_tcp_dev_notifier(rpmd->tcpc, &rpmd->pd_nb,
 					TCP_NOTIFY_TYPE_ALL);
+	if (mid7021_wusb(rpmd->tcpc)) {
+		struct tcpc_device *p = rpmd->tcpc;
+		struct tcp_notify n = {};
+
+		if (!ret && p->typec_attach_old != TYPEC_UNATTACHED) {
+			n.typec_state.new_state = p->typec_attach_old;
+			n.typec_state.polarity = p->typec_polarity;
+			n.typec_state.rp_level = p->typec_remote_rp_level;
+			n.typec_state.local_rp_level = p->typec_local_rp_level;
+			pd_tcp_notifier_call(&rpmd->pd_nb, TCP_NOTIFY_TYPEC_STATE, &n);
+		}
+		tcpci_unlock_typec(p);
+	}
 	if (ret < 0) {
 		dev_notice(rpmd->dev, "%s register tcpc notifier fail(%d)\n",
 				      __func__, ret);
