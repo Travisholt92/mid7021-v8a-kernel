@@ -186,13 +186,17 @@ ifneq (,$(filter $(CONFIG_MTK_PLATFORM), "mt6765"))
 obj-$(CONFIG_THERMAL) += mtk_ts_battery.o
 
 obj-$(CONFIG_THERMAL) += mtk_ts_bts.o
+ifneq ($(CONFIG_ARCH_MTK_PROJECT),"mid7021_mq_32")
 obj-$(CONFIG_THERMAL) += mtk_ts_btsmdpa.o
+endif
 
 obj-$(CONFIG_THERMAL) += mtk_ts_cpu_noBank.o
 obj-$(CONFIG_THERMAL) += mtk_ts_pa.o
 obj-$(CONFIG_THERMAL) += mtk_ts_pa_thput.o
 obj-$(CONFIG_THERMAL) += mtk_ts_pmic.o
-ifneq (,$(findstring tb8768, $(CONFIG_ARCH_MTK_PROJECT)))
+ifeq ($(CONFIG_ARCH_MTK_PROJECT),"mid7021_mq_32")
+obj-$(CONFIG_THERMAL) += mtk_ts_charger.o
+else ifneq (,$(findstring tb8768, $(CONFIG_ARCH_MTK_PROJECT)))
 ifneq ($(CONFIG_CHARGER_BQ25601),)
 obj-$(CONFIG_THERMAL) += mtk_ts_btscharger.o
 else
