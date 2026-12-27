@@ -767,8 +767,10 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 
 err_psy:
 	power_supply_put(extcon->usb_psy);
+#ifdef CONFIG_TCPC_CLASS
 err_port:
 	put_device(&extcon->tcpc_dev->dev);
+#endif
 err_wq:
 	destroy_workqueue(extcon->extcon_wq);
 err_role:
