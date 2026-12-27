@@ -137,7 +137,7 @@ jobs:
             echo "- ref: \`${{ inputs.upstream_ref || github.ref }}\` (HEAD \`${{ github.sha }}\`)"
             echo "- target: ${{ inputs.target }}"
             echo "- BUILD_EXIT: $(grep -m1 '^BUILD_EXIT=' build.log 2>/dev/null || echo unknown)"
-            if [ -f out/arch/arm64/boot/Image ]; then stat -c '- Image size: %s bytes' out/arch/arm64/boot/Image; fi
+            if [ -f out/arch/arm64/boot/Image ]; then echo "- Image size: $(stat -c %s out/arch/arm64/boot/Image) bytes"; fi
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload artifact
