@@ -68,12 +68,19 @@
 #define SENSOR_TYPE_RGBW                               70
 #define SENSOR_TYPE_GYRO_TEMPERATURE                   71
 #define SENSOR_TYPE_SAR                                72
-/*add new virtual sensors*/
+/* MID7021 SCP ends at SAR. Extend the tables only for firmware that
+ * supports the additional virtual sensors.
+ */
+#if defined(CONFIG_MTK_FLIPTWIST_HUB) || defined(CONFIG_MTK_CHOPCHOP_HUB) || \
+	defined(CONFIG_MTK_SIGMOVE_HUB)
 #define SENSOR_TYPE_FLIP_TWIST                         73
 #define SENSOR_TYPE_CHOP_CHOP                          74
 #define SENSOR_TYPE_SIGNIFICANT_MOVE                   75
 /* end sensor type */
 #define SENSOR_TYPE_MAX_NUM                            SENSOR_TYPE_SIGNIFICANT_MOVE
+#else
+#define SENSOR_TYPE_MAX_NUM                            SENSOR_TYPE_SAR
+#endif
 #define SENSOR_TYPE_MAX_NUM_PLUS_ONE                   (SENSOR_TYPE_MAX_NUM + 1)
 
 /*---------------------------------------------------------------------------*/
@@ -145,11 +152,15 @@
 #define ID_RGBW                 (ID_BASE + SENSOR_TYPE_RGBW - 1)
 #define ID_GYRO_TEMPERATURE     (ID_BASE + SENSOR_TYPE_GYRO_TEMPERATURE - 1)
 #define ID_SAR                  (ID_BASE + SENSOR_TYPE_SAR - 1)
+#ifdef SENSOR_TYPE_FLIP_TWIST
 #define ID_FLIP_TWIST           (ID_BASE + SENSOR_TYPE_FLIP_TWIST - 1)
 #define ID_CHOP_CHOP            (ID_BASE + SENSOR_TYPE_CHOP_CHOP - 1)
 #define ID_SIGNIFICANT_MOVE     (ID_BASE + SENSOR_TYPE_SIGNIFICANT_MOVE - 1)
 /* end sensor ID */
 #define ID_SENSOR_MAX_HANDLE    (ID_SIGNIFICANT_MOVE)
+#else
+#define ID_SENSOR_MAX_HANDLE    (ID_SAR)
+#endif
 #define ID_SENSOR_MAX_HANDLE_PLUS_ONE    (ID_SENSOR_MAX_HANDLE + 1)
 
 #if (ID_SENSOR_MAX_HANDLE_PLUS_ONE != SENSOR_TYPE_MAX_NUM)

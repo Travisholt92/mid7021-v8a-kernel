@@ -907,7 +907,7 @@ static void SCP_sensorHub_init_sensor_state(void)
 
 	mSensorState[SENSOR_TYPE_SAR].sensorType = SENSOR_TYPE_SAR;
 	mSensorState[SENSOR_TYPE_SAR].timestamp_filter = false;
-    /*add new virtual sensors*/
+#ifdef SENSOR_TYPE_FLIP_TWIST
 	mSensorState[SENSOR_TYPE_FLIP_TWIST].sensorType = SENSOR_TYPE_FLIP_TWIST;
 	mSensorState[SENSOR_TYPE_FLIP_TWIST].rate = SENSOR_RATE_ONESHOT;
 	mSensorState[SENSOR_TYPE_FLIP_TWIST].timestamp_filter = false;
@@ -919,6 +919,7 @@ static void SCP_sensorHub_init_sensor_state(void)
 	mSensorState[SENSOR_TYPE_SIGNIFICANT_MOVE].sensorType = SENSOR_TYPE_SIGNIFICANT_MOVE;
 	mSensorState[SENSOR_TYPE_SIGNIFICANT_MOVE].rate = SENSOR_RATE_ONESHOT;
 	mSensorState[SENSOR_TYPE_SIGNIFICANT_MOVE].timestamp_filter = false;
+#endif
 }
 
 static void init_sensor_config_cmd(struct ConfigCmd *cmd,
@@ -1100,7 +1101,7 @@ static int SCP_sensorHub_report_alt_data(struct data_unit_t *data_t)
 		return 0;
 
 	if (obj->dispatch_data_cb[alt_id] == NULL) {
-		pr_err_ratelimited("alt:%d don't support this flow?\n", alt_id);
+		pr_err("alt:%d don't support this flow?\n", alt_id);
 		return 0;
 	}
 
@@ -1748,6 +1749,7 @@ int sensor_get_data_from_hub(uint8_t sensorType,
 		data->sar_event.data[1] = data_t->sar_event.data[1];
 		data->sar_event.data[2] = data_t->sar_event.data[2];
 		break;
+#ifdef SENSOR_TYPE_FLIP_TWIST
 	case ID_FLIP_TWIST:
 		data->time_stamp = data_t->time_stamp;
 		data->gesture_data_t.probability =
@@ -1763,6 +1765,7 @@ int sensor_get_data_from_hub(uint8_t sensorType,
 		data->gesture_data_t.probability =
 		data_t->gesture_data_t.probability;
 	break;
+#endif
 	default:
 		err = -1;
 		break;

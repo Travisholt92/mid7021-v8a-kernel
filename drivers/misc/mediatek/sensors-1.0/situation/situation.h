@@ -30,9 +30,11 @@ enum situation_index_table {
 	tilt_detector,
 	flat,
 	sar,
+#ifdef SENSOR_TYPE_FLIP_TWIST
 	flip_twist,
 	chop_chop,
     sig_move,
+#endif
 	max_situation_support,
 };
 

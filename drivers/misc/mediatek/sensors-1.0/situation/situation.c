@@ -72,6 +72,7 @@ static int handle_to_index(int handle)
 	case ID_SAR:
 		index = sar;
 		break;
+#ifdef SENSOR_TYPE_FLIP_TWIST
 	case ID_FLIP_TWIST:
 		index = flip_twist;
 		break;
@@ -81,6 +82,7 @@ static int handle_to_index(int handle)
 	case ID_SIGNIFICANT_MOVE:
 		index = sig_move;
 		break;
+#endif
 	default:
 		index = -1;
 		pr_err("%s invalid handle:%d,index:%d\n", __func__,
