@@ -59,7 +59,7 @@ static struct cst_ts_data *g_cst;
  * ry=short/600px). Firmware sets this; retune if a stock-fw reflash changes
  * it, instead of assuming raw==panel. Writable at runtime for calibration. */
 static int nat_x = 1024;
-static int nat_y = 1024;
+static int nat_y = 600;
 static int cst_dbg;
 module_param(nat_x, int, 0644);
 module_param(nat_y, int, 0644);
@@ -93,20 +93,25 @@ static void cst_transform(struct cst_ts_data *ts, int *px, int *py)
 		y = nat_y > 0 ? (int)((long)ry * ts->y_max / nat_y) : ry;
 	}
 	if (ts->posx_reverse)
-		x = ts->x_max - 1 - x;
+		x = ts->x_max - x;
 	if (ts->posy_reverse)
-		y = ts->y_max - 1 - y;
+		y = ts->y_max - y;
 
 	if (x < 0)
 		x = 0;
-	else if (x > ts->x_max - 1)
-		x = ts->x_max - 1;
+	else if (x > ts->x_max)
+		x = ts->x_max;
 	if (y < 0)
 		y = 0;
-	else if (y > ts->y_max - 1)
-		y = ts->y_max - 1;
+	else if (y > ts->y_max)
+		y = ts->y_max;
 	*px = x;
 	*py = y;
+}
+
+static int cst_pressure(int x, int y, int p)
+{
+	return p < 10 ? p + (x & 3) + (y & 3) : p;
 }
 
 static irqreturn_t cst_irq_thread(int irq, void *dev_id)
@@ -134,15 +139,16 @@ static irqreturn_t cst_irq_thread(int irq, void *dev_id)
 					    x, y, nat_x, nat_y);
 
 		cst_transform(ts, &x, &y);
+		p = cst_pressure(x, y, p);
 
 		active |= BIT(id);
 		input_mt_slot(tpd->dev, id);
 		input_mt_report_slot_state(tpd->dev, MT_TOOL_FINGER, true);
 		input_report_abs(tpd->dev, ABS_MT_POSITION_X, x);
 		input_report_abs(tpd->dev, ABS_MT_POSITION_Y, y);
-		input_report_abs(tpd->dev, ABS_MT_TOUCH_MAJOR, p ? p : 1);
-		input_report_abs(tpd->dev, ABS_MT_WIDTH_MAJOR, p ? p : 1);
-		input_report_abs(tpd->dev, ABS_MT_PRESSURE, p ? p : 1);
+		input_report_abs(tpd->dev, ABS_MT_TOUCH_MAJOR, p >> 3);
+		input_report_abs(tpd->dev, ABS_MT_WIDTH_MAJOR, p >> 3);
+		input_report_abs(tpd->dev, ABS_MT_PRESSURE, p);
 	}
 
 	/* release slots not reported this frame (type-B, matches stock hyn_ts) */
@@ -217,8 +223,8 @@ static int cst_i2c_probe(struct i2c_client *client,
 	input_set_capability(tpd->dev, EV_KEY, BTN_TOUCH);
 	set_bit(EV_ABS, tpd->dev->evbit);
 	set_bit(INPUT_PROP_DIRECT, tpd->dev->propbit);
-	input_set_abs_params(tpd->dev, ABS_MT_POSITION_X, 0, ts->x_max - 1, 0, 0);
-	input_set_abs_params(tpd->dev, ABS_MT_POSITION_Y, 0, ts->y_max - 1, 0, 0);
+	input_set_abs_params(tpd->dev, ABS_MT_POSITION_X, 0, ts->x_max, 0, 0);
+	input_set_abs_params(tpd->dev, ABS_MT_POSITION_Y, 0, ts->y_max, 0, 0);
 	input_set_abs_params(tpd->dev, ABS_MT_TOUCH_MAJOR, 0, 255, 0, 0);
 	input_set_abs_params(tpd->dev, ABS_MT_WIDTH_MAJOR, 0, 255, 0, 0);
 	input_set_abs_params(tpd->dev, ABS_MT_PRESSURE, 0, 255, 0, 0);
@@ -306,6 +312,15 @@ put_reg:
 	return ret;
 }
 
+static void cst_command(struct cst_ts_data *ts, u8 cmd)
+{
+	const u8 data[] = { 0xd1, cmd };
+	int ret = cst226se_send(ts->client, data, sizeof(data));
+
+	if (ret)
+		dev_warn(&ts->client->dev, "D1 %02x failed: %d\n", cmd, ret);
+}
+
 static void cst_suspend(struct device *h)
 {
 	int i;
@@ -313,6 +328,8 @@ static void cst_suspend(struct device *h)
 	if (!g_cst)
 		return;
 	disable_irq(g_cst->irq);
+	cst_command(g_cst, 0x05);
+	gpio_set_value_cansleep(g_cst->rst_gpio, 0);
 	for (i = 0; i < CST_MAX_POINTS; i++) {
 		input_mt_slot(tpd->dev, i);
 		input_mt_report_slot_state(tpd->dev, MT_TOOL_FINGER, false);
@@ -325,6 +342,8 @@ static void cst_resume(struct device *h)
 {
 	if (g_cst) {
 		cst_reset(g_cst);
+		cst_command(g_cst, 0x0b);
+		cst_command(g_cst, 0x09);
 		enable_irq(g_cst->irq);
 	}
 }
