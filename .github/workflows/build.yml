@@ -1,0 +1,153 @@
+name: Build kernel
+
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream ref (branch or SHA) to build. Empty = fork HEAD (kept in sync with upstream)."
+        type: string
+        required: false
+        default: ""
+      target:
+        description: "Build target"
+        type: choice
+        options: [full, image]
+        default: full
+      config_seed:
+        description: "Path to seed .config inside the repo"
+        type: string
+        required: false
+        default: "ci/seed.config"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-build-${{ inputs.upstream_ref || 'head' }}
+  cancel-in-progress: true
+
+env:
+  CLANG_SHA: "413febb26cbd05d9a1e44f089190ac892f72e684"
+  OPENSSL_TAG: "OpenSSL_1_1_1w"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.upstream_ref || github.ref }}
+          fetch-depth: 1
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/hostedtoolcache /usr/local/lib/android/sdk 2>/dev/null || true
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends flex bison bc libncurses-dev rsync pkg-config
+
+      - name: Restore clang cache
+        id: clang-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ci-cache/clang-r416183b1
+          key: clang-${{ env.CLANG_SHA }}-v1
+
+      - name: Fetch clang r416183b1 (exact local toolchain)
+        if: steps.clang-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .ci-cache/clang-r416183b1
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86/+archive/${CLANG_SHA}/clang-r416183b1.tar.gz" \
+            | tar -xz -C .ci-cache/clang-r416183b1
+          .ci-cache/clang-r416183b1/bin/clang --version | head -2
+
+      - name: Restore binutils cache
+        id: gcc-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ci-cache/aarch64-linux-android-4.9
+          key: binutils-main-kernel-2026-v1
+
+      - name: Fetch aarch64 binutils 4.9
+        if: steps.gcc-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .ci-cache/aarch64-linux-android-4.9
+          curl -fsSL "https://android.googlesource.com/platform/prebuilts/gcc/linux-x86/aarch64/aarch64-linux-android-4.9/+archive/refs/heads/main-kernel-2026.tar.gz" \
+            | tar -xz -C .ci-cache/aarch64-linux-android-4.9
+          .ci-cache/aarch64-linux-android-4.9/bin/aarch64-linux-android-gcc --version | head -1
+
+      - name: Restore OpenSSL 1.1.1 cache
+        id: ssl-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.ci-cache/openssl-1.1.1
+          key: openssl-${{ env.OPENSSL_TAG }}-v1
+
+      - name: Build OpenSSL 1.1.1 (host tools only)
+        if: steps.ssl-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .ci-cache/openssl-1.1.1
+          curl -fsSL "https://github.com/openssl/openssl/archive/refs/tags/${OPENSSL_TAG}.tar.gz" -o /tmp/openssl.tgz
+          tar -xzf /tmp/openssl.tgz -C /tmp
+          cd "/tmp/openssl-${OPENSSL_TAG}"
+          ./config --prefix="${{ github.workspace }}/.ci-cache/openssl-1.1.1" \
+                   --openssldir="${{ github.workspace }}/.ci-cache/openssl-1.1.1/ssl" -fPIC
+          make -j"$(nproc)" build_sw
+          make install_sw
+          PKG_CONFIG_PATH="${{ github.workspace }}/.ci-cache/openssl-1.1.1/lib/pkgconfig" \
+            pkg-config --modversion libcrypto
+
+      - name: Seed config
+        run: |
+          mkdir -p out
+          cp "${{ inputs.config_seed }}" out/.config
+          make O=out ARCH=arm64 olddefconfig
+
+      - name: Build
+        env:
+          PKG_CONFIG_PATH: ${{ github.workspace }}/.ci-cache/openssl-1.1.1/lib/pkgconfig
+          LD_LIBRARY_PATH: ${{ github.workspace }}/.ci-cache/openssl-1.1.1/lib
+        run: |
+          export PATH="${{ github.workspace }}/.ci-cache/clang-r416183b1/bin:${{ github.workspace }}/.ci-cache/aarch64-linux-android-4.9/bin:$PATH"
+          set +e
+          if [ "${{ inputs.target }}" = "image" ]; then
+            make O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- -j"$(nproc)" Image > build.log 2>&1
+          else
+            make O=out ARCH=arm64 CC=clang CLANG_TRIPLE=aarch64-linux-gnu- CROSS_COMPILE=aarch64-linux-android- -j"$(nproc)" > build.log 2>&1
+          fi
+          rc=$?
+          set -e
+          echo "BUILD_EXIT=$rc" >> build.log
+          if [ $rc -ne 0 ]; then
+            tail -60 build.log
+            exit 1
+          fi
+          stat -c 'Image: %s bytes' out/arch/arm64/boot/Image
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Kernel build"
+            echo "- ref: \`${{ inputs.upstream_ref || github.ref }}\` (HEAD \`${{ github.sha }}\`)"
+            echo "- target: ${{ inputs.target }}"
+            echo "- BUILD_EXIT: $(grep -m1 '^BUILD_EXIT=' build.log 2>/dev/null || echo unknown)"
+            if [ -f out/arch/arm64/boot/Image ]; then stat -c '- Image size: %s bytes' out/arch/arm64/boot/Image; fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ github.sha }}
+          path: |
+            out/arch/arm64/boot/Image
+            build.log
+            out/.config
+          if-no-files-found: error
+          retention-days: 14
