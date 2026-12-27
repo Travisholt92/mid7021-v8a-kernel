@@ -24,14 +24,6 @@
 #include <linux/reset-controller.h>
 #include <linux/types.h>
 #include <linux/watchdog.h>
-#include <linux/reboot.h>
-#include <linux/sched.h>
-#include <linux/timer.h>
-#include <linux/sched/debug.h>
-#include <linux/sched/signal.h>
-#include <linux/sched/task_stack.h>
-#include <mt-plat/aee.h>
-#include <asm/system_misc.h>
 
 #define WDT_MAX_TIMEOUT		31
 #define WDT_MIN_TIMEOUT		1
@@ -69,8 +61,6 @@
 #define DRV_VERSION		"1.0"
 
 static bool nowayout = WATCHDOG_NOWAYOUT;
-/* MID7021 arm64 bring-up: neuter LK-armed TOPRGU WDT for boot diagnosis (git-reversible) */
-static bool mtk_wdt_bringup_disarm = true;
 static unsigned int timeout;
 
 static int mtk_wdt_set_timeout(struct watchdog_device *wdt_dev,
@@ -212,77 +202,6 @@ static void mtk_wdt_init(struct device_node *np,
 	}
 }
 
-/* MID7021 reboot-capture diagnostic (2026-06): the ~8.18s reset is hypothesized
- * to be a DELIBERATE software reboot (2nd-stage init suicide ~1.1s after sepolicy
- * load), not a HW watchdog timeout. This tree's ONLY restart path is
- * mtk_wdt_restart()->WDT_SWRST, so a clean reboot wears a watchdog costume
- * (wdt_status 0x2 = SW/bypass-pwk per MT6765 LK). Capture WHO requested it +
- * the reason string in the culprit's context, then panic so mrdump flushes the
- * ring (incl. init's last words) to expdb. */
-static int mid7021_reboot_notify(struct notifier_block *nb,
-				 unsigned long action, void *data)
-{
-	pr_emerg("[wdtk-reboot] REBOOT action=%lu reason=\"%s\" comm=%s pid=%d\n",
-		action, data ? (char *)data : "(null)",
-		current->comm, task_pid_nr(current));
-	return NOTIFY_DONE;
-}
-
-static struct notifier_block mid7021_reboot_nb = {
-	.notifier_call = mid7021_reboot_notify,
-	.priority = 255,
-};
-
-static int mid7021_panic_notify(struct notifier_block *nb, unsigned long ev, void *buf)
-{
-	pr_emerg("[wdtk-panic] PANIC comm=%s pid=%d msg=\"%s\"\n",
-		current->comm, task_pid_nr(current), buf ? (char *)buf : "");
-	return NOTIFY_DONE;
-}
-static struct notifier_block mid7021_panic_nb = {
-	.notifier_call = mid7021_panic_notify, .priority = INT_MAX,
-};
-
-/* MID7021 deadline-panic: a HANG (S-state/binder wait, e.g. vold->keymaster) writes
- * nothing to expdb (nothing panics). This timer fires from softirq (independent of the
- * stuck task), dumps ALL task stacks, then panics so mrdump flushes the ring to expdb. */
-static struct timer_list mid7021_deadline_timer;
-static void mid7021_deadline_fire(struct timer_list *unused)
-{
-	struct task_struct *g, *p;
-	static int snap;
-	int n = 0;
-
-	snap++;
-	aee_sram_printk("[ss-snap %d] crit-procs + D-state (wdt-wedge hunt):\n", snap);
-	rcu_read_lock();
-	for_each_process_thread(g, p) {
-		unsigned long wc;
-		int sc = -1;
-		bool targeted = !strcmp(p->comm, "system_server") ||
-				!strcmp(p->comm, "main") ||
-				!strncmp(p->comm, "zygote", 6) ||
-				!strcmp(p->comm, "watchdogd") ||
-				!strncmp(p->comm, "kworker/u16", 11) ||
-				!strncmp(p->comm, "android.hardwar", 15);
-		bool dstate = ((p->state & TASK_UNINTERRUPTIBLE) != 0);
-
-		if (!targeted && !dstate)
-			continue;
-		if (++n > 32)
-			break;
-		wc = get_wchan(p);
-		if (p->mm)
-			sc = (int)task_pt_regs(p)->syscallno;
-		aee_sram_printk("[ss-snap %d] comm=%s pid=%d state=0x%lx wchan=%ps sc=%d%s\n",
-				snap, p->comm, task_pid_nr(p),
-				(unsigned long)p->state, (void *)wc, sc,
-				dstate ? " [D]" : "");
-	}
-	rcu_read_unlock();
-	mod_timer(&mid7021_deadline_timer, jiffies + 15 * HZ);
-}
-
 static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
 			   unsigned long action, void *data)
 {
@@ -290,9 +209,6 @@ static int mtk_wdt_restart(struct watchdog_device *wdt_dev,
 	void __iomem *wdt_base;
 
 	wdt_base = mtk_wdt->wdt_base;
-
-	pr_emerg("[wdtk-restart] mtk_wdt_restart comm=%s pid=%d\n",
-		current->comm, task_pid_nr(current));
 
 	while (1) {
 		writel(WDT_SWRST_KEY, wdt_base + WDT_SWRST);
@@ -357,11 +273,6 @@ static int mtk_wdt_start(struct watchdog_device *wdt_dev)
 	void __iomem *wdt_base = mtk_wdt->wdt_base;
 	int ret;
 
-	if (mtk_wdt_bringup_disarm) {
-		pr_emerg("[wdtk] bringup: refuse WDT enable\n");
-		return 0;
-	}
-
 	ret = mtk_wdt_set_timeout(wdt_dev, wdt_dev->timeout);
 	if (ret < 0)
 		return ret;
@@ -404,12 +315,6 @@ static int mtk_wdt_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	platform_set_drvdata(pdev, mtk_wdt);
-	register_reboot_notifier(&mid7021_reboot_nb);
-	atomic_notifier_chain_register(&panic_notifier_list, &mid7021_panic_nb);
-	pr_emerg("[wdtk-canary] mid7021 reboot-capture+SELdev+deadline ACTIVE (mtk_wdt probe)\n");
-	aee_sram_printk("[wdtk] arm_pm_restart=%ps\n", arm_pm_restart);
-	timer_setup(&mid7021_deadline_timer, mid7021_deadline_fire, 0);
-	mod_timer(&mid7021_deadline_timer, jiffies + 40 * HZ);
 
 	res = platform_get_resource(pdev, IORESOURCE_MEM, 0);
 	mtk_wdt->wdt_base = devm_ioremap_resource(&pdev->dev, res);
@@ -495,35 +400,6 @@ static struct platform_driver mtk_wdt_driver = {
 		.of_match_table	= mtk_wdt_dt_ids,
 	},
 };
-
-/* MID7021 arm64 bring-up: disarm the LK-armed TOPRGU watchdog before any
- * device probe so a healthy-but-slow boot is not guillotined on the LK
- * countdown (expdb signature: wdt_status 0x2, exp_type 0x0). Readback is
- * pr_emerg + the /metadata heartbeat (should now exceed ~26s if WDT was the
- * killer). Remove for production.
- */
-#define MID7021_TOPRGU_PHYS	0x10007000UL
-static int __init mid7021_wdt_disarm(void)
-{
-	void __iomem *base;
-	u32 before, after;
-
-	if (!mtk_wdt_bringup_disarm)
-		return 0;
-
-	base = ioremap(MID7021_TOPRGU_PHYS, 0x1000);
-	if (!base) {
-		pr_emerg("[wdtk] bringup: TOPRGU ioremap failed\n");
-		return 0;
-	}
-	before = readl(base + WDT_MODE);
-	writel((before & ~WDT_MODE_EN) | WDT_MODE_KEY, base + WDT_MODE);
-	after = readl(base + WDT_MODE);
-	pr_emerg("[wdtk] bringup disarm: WDT_MODE %08x -> %08x\n", before, after);
-	iounmap(base);
-	return 0;
-}
-early_initcall(mid7021_wdt_disarm);
 
 module_platform_driver(mtk_wdt_driver);
 
