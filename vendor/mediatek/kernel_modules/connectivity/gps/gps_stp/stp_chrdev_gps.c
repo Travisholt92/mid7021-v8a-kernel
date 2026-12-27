@@ -23,6 +23,7 @@
 #include "wmt_exp.h"
 #include <connectivity_build_in_adapter.h>
 #include <linux/of.h>
+#include <linux/io.h>
 #if defined(CONFIG_MACH_MT6580)
 #include <mt_clkbuf_ctl.h>
 #endif
@@ -72,6 +73,38 @@ MODULE_LICENSE("GPL");
 #define COMBO_IOC_TAKE_GPS_WAKELOCK  14
 #define COMBO_IOC_GIVE_GPS_WAKELOCK  15
 #define COMBO_IOC_GET_GPS_LNA_PIN    16
+#define COMBO_IOC_GET_MD_STATUS      21
+
+static u32 md_status_addr;
+
+/* Optional modem status register. Wi-Fi-only tablets omit the property. */
+static noinline void gps_stp_get_md_status(void)
+{
+	struct device_node *np = of_find_node_by_path("/gps");
+	u32 addr;
+
+	if (!np)
+		return;
+	if (!of_property_read_u32(np, "b13b14-status-addr", &addr) &&
+	    IS_ALIGNED(addr, sizeof(u32)))
+		md_status_addr = addr;
+	of_node_put(np);
+}
+
+static int gps_read_md_status(u32 __user *out)
+{
+	void __iomem *reg;
+	u32 status;
+
+	if (!md_status_addr)
+		return -EFAULT;
+	reg = ioremap(md_status_addr, sizeof(status));
+	if (!reg)
+		return -ENOMEM;
+	status = readl(reg);
+	iounmap(reg);
+	return put_user(status, out);
+}
 #define COMBO_IOC_GPS_FWCTL          17
 #define COMBO_IOC_GPS_HW_SUSPEND     18
 #define COMBO_IOC_GPS_HW_RESUME      19
@@ -899,6 +932,9 @@ long GPS_unlocked_ioctl(struct file *filp, unsigned int cmd, unsigned long arg)
 		retval = GPS_listen_wmt_rst();
 		break;
 
+	case COMBO_IOC_GET_MD_STATUS:
+		retval = gps_read_md_status((u32 __user *)arg);
+		break;
 	case COMBO_IOC_GET_GPS_LNA_PIN:
 		gps_lna_pin = mtk_wmt_get_gps_lna_pin_num();
 		GPS_DBG_FUNC("GPS_ioctl(): get gps lna pin = %d\n", gps_lna_pin);
@@ -1203,6 +1239,8 @@ static int GPS_init(void)
 #endif
 #endif
 	int alloc_ret = 0;
+
+	gps_stp_get_md_status();
 
 #ifdef CONFIG_GPS_CTRL_LNA_SUPPORT
 	gps_lna_linux_plat_drv_register();
