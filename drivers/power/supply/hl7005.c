@@ -72,6 +72,7 @@ struct hl7005_info {
 	struct charger_properties chg_props;
 	struct device *dev;
 
+	struct wakeup_source *otg_ws;
 	struct alarm otg_timer;
 	struct work_struct otg_kick_work;
 	unsigned int polling_interval;
@@ -93,7 +94,7 @@ static struct i2c_client *new_client;
 static DEFINE_MUTEX(hl7005_i2c_access);
 static DEFINE_MUTEX(hl7005_probe_lock);
 
-static void enable_boost_polling(bool enable);
+
 
 /* Guarded CD-pin write: no-op when the CD gpio is absent/unrequestable. */
 static void eta6937_set_cd(struct hl7005_info *info, int value)
@@ -999,18 +1000,16 @@ static void eta6937_start_otg_timer(struct hl7005_info *info)
 		    ktime_set(expires.tv_sec, expires.tv_nsec));
 }
 
-static void enable_boost_polling(bool enable)
+static void enable_boost_polling(struct hl7005_info *info, bool enable)
 {
-	struct hl7005_info *info = g_info;
-
-	if (!info)
-		return;
-
 	if (enable) {
-		info->polling_enabled = true;
+		WRITE_ONCE(info->polling_enabled, true);
 		eta6937_start_otg_timer(info);
 	} else {
-		info->polling_enabled = false;
+		WRITE_ONCE(info->polling_enabled, false);
+		alarm_cancel(&info->otg_timer);
+		cancel_work_sync(&info->otg_kick_work);
+		/* A kick already running could have rearmed the timer. */
 		alarm_cancel(&info->otg_timer);
 	}
 }
@@ -1022,7 +1021,7 @@ static void usbotg_boost_kick_work(struct work_struct *work)
 
 	eta6937_kick_watchdog();
 
-	if (info->polling_enabled)
+	if (READ_ONCE(info->polling_enabled))
 		eta6937_start_otg_timer(info);
 }
 
@@ -1049,7 +1048,8 @@ static int mid7021_boost(struct hl7005_info *info, bool enable)
 		goto out;
 	}
 	eta6937_set_cd(info, 1);
-	enable_boost_polling(false);
+	enable_boost_polling(info, false);
+	info->boost = false;
 	info->profile = 0;
 	hl7005_reset_window(info);
 	ret = hl7005_update_bits(HL7005_CON1, 7, enable ? 5 : 4);
@@ -1067,10 +1067,13 @@ static int mid7021_boost(struct hl7005_info *info, bool enable)
 	}
 	info->boost = enable;
 	if (enable) {
+		__pm_stay_awake(info->otg_ws);
 		eta6937_set_cd(info, 0);
-		enable_boost_polling(true);
+		enable_boost_polling(info, true);
 	}
 out:
+	if (!info->boost)
+		__pm_relax(info->otg_ws);
 	mutex_unlock(&info->mode_lock);
 	return ret;
 }
@@ -1148,6 +1151,11 @@ static void hl7005_release_client(struct i2c_client *client)
 		new_client = NULL;
 
 	mutex_unlock(&hl7005_probe_lock);
+}
+
+static void hl7005_release_wakeup(void *ws)
+{
+	wakeup_source_unregister(ws);
 }
 
 static int hl7005_driver_probe(struct i2c_client *client,
@@ -1233,6 +1241,16 @@ static int hl7005_driver_probe(struct i2c_client *client,
 			ret);
 		goto err_disable;
 	}
+
+	info->otg_ws = wakeup_source_register(info->dev, "hl7005-otg");
+	if (!info->otg_ws) {
+		ret = -ENOMEM;
+		goto err_disable;
+	}
+	ret = devm_add_action_or_reset(info->dev, hl7005_release_wakeup,
+				       info->otg_ws);
+	if (ret)
+		goto err_disable;
 
 	alarm_init(&info->otg_timer, ALARM_BOOTTIME,
 		   usbotg_timer_func);
