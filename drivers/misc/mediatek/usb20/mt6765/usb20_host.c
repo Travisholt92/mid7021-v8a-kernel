@@ -120,6 +120,8 @@ void set_usb_phy_mode(int mode)
 
 static void _set_vbus(int is_on)
 {
+	if (IS_ENABLED(CONFIG_CHARGER_HL7005))
+		return;
 	if (!reg_vbus) {
 		DBG(0, "vbus_init\n");
 		reg_vbus = regulator_get(mtk_musb->controller, "usb-otg-vbus");
@@ -563,7 +565,7 @@ static int otg_iddig_probe(struct platform_device *pdev)
 
 	iddig_eint_num = irq_of_parse_and_map(node, 0);
 	DBG(0, "iddig_eint_num<%d>\n", iddig_eint_num);
-	if (iddig_eint_num < 0)
+	if (iddig_eint_num <= 0)
 		return -ENODEV;
 
 	ret = request_irq(iddig_eint_num, mt_usb_ext_iddig_int,
@@ -613,8 +615,11 @@ void mt_usb_otg_init(struct musb *musb)
 	typec_control = 1;
 #ifdef CONFIG_TCPC_CLASS
 	DBG(0, "host controlled by IDDIG\n");
-	iddig_int_init();
-	vbus_control = 1;
+	/* The B-slot IDDIG node is empty. Type-C owns host transitions. */
+	if (!IS_ENABLED(CONFIG_CHARGER_HL7005)) {
+		iddig_int_init();
+		vbus_control = 1;
+	}
 #endif /* CONFIG_TCPC_CLASS */
 #endif /* CONFIG_MTK_USB_TYPEC */
 
