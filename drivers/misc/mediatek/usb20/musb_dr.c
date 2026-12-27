@@ -343,6 +343,11 @@ static int mt_usb_role_sx_set(struct device *dev, enum usb_role role)
  * mt_usb_role_sx_set(USB_ROLE_DEVICE) runs the full attach (PHY device mode,
  * MUSB_VBUS_VALID, usb_connected=1, mt_usb_connect) so the host sees a
  * pull-up and issues a bus reset -> B_PERIPHERAL -> enumeration -> adb. */
+bool mt_usb_role_ready(void)
+{
+	return mtk_musb && mtk_musb->otg_sx;
+}
+
 static void mt_usb_select_role(enum usb_role role)
 {
 	struct otg_switch_mtk *otg_sx;

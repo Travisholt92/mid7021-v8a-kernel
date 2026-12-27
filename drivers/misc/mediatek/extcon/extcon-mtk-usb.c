@@ -140,7 +140,7 @@ static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 	union power_supply_propval pval;
 	union power_supply_propval ival;
 	union power_supply_propval tval;
-	int ret, usb_id;
+	int ret;
 
 	if (event != PSY_EVENT_PROP_CHANGED || psy != extcon->usb_psy)
 		return NOTIFY_DONE;
@@ -173,12 +173,20 @@ static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 		return NOTIFY_DONE;
 
 #ifdef CONFIG_TCPC_CLASS
-	if (extcon->c_role == DUAL_PROP_DR_NONE && pval.intval &&
-			(tval.intval == POWER_SUPPLY_TYPE_USB ||
-			tval.intval == POWER_SUPPLY_TYPE_USB_CDP))
+	if (extcon->c_role != DUAL_PROP_DR_HOST && extcon->bypss_typec_sink) {
+		if (pval.intval && (tval.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+				    tval.intval == POWER_SUPPLY_USB_TYPE_CDP))
+			mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_DEVICE);
+		else
+			mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_NONE);
+	} else if (extcon->c_role == DUAL_PROP_DR_NONE && pval.intval &&
+		   (tval.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+		    tval.intval == POWER_SUPPLY_USB_TYPE_CDP)) {
 		mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_DEVICE);
+	}
 #else
-	usb_id = extcon->id_gpiod ? gpiod_get_value_cansleep(extcon->id_gpiod) : 1;
+	if (extcon->id_gpiod && !gpiod_get_value_cansleep(extcon->id_gpiod))
+		return NOTIFY_DONE;
 	if (pval.intval && (tval.intval == POWER_SUPPLY_USB_TYPE_SDP ||
 			tval.intval == POWER_SUPPLY_USB_TYPE_CDP))
 		mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_DEVICE);
