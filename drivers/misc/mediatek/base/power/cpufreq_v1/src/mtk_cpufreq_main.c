@@ -1192,6 +1192,47 @@ static int _mt_cpufreq_target(struct cpufreq_policy *policy,
 #ifndef ONE_CLUSTER
 int cci_is_inited;
 #endif
+#ifdef CONFIG_MACH_MT6765
+/* Follow the silicon bin selected by cpufreq, including 65OD and 65X. */
+static int mtk_cpufreq_get_cpu_power(unsigned long *power,
+				     unsigned long *freq, int cpu)
+{
+	struct device *dev = get_cpu_device(cpu);
+	const struct opp_tbl_info *table;
+	unsigned int cluster, level, mv;
+	u32 coeff;
+	u64 mw;
+	int i;
+
+	if (!dev)
+		return -ENODEV;
+	if (!dev->of_node || of_property_read_u32(dev->of_node,
+				"dynamic-power-coefficient", &coeff))
+		return -EINVAL;
+
+	level = _mt_cpufreq_get_cpu_level();
+	cluster = cpufreq_get_cluster_id(cpu);
+	if (cluster >= NR_MT_CPU_DVFS || level >= NUM_CPU_LEVEL)
+		return -EINVAL;
+	table = &opp_tbls[cluster][level];
+	if (!table->opp_tbl || !table->size)
+		return -EINVAL;
+	for (i = table->size - 1; i >= 0; i--)
+		if (table->opp_tbl[i].cpufreq_khz > *freq)
+			break;
+	if (i < 0)
+		return -ERANGE;
+	mv = table->opp_tbl[i].cpufreq_volt / 100;
+	if (!mv)
+		return -EINVAL;
+	*freq = table->opp_tbl[i].cpufreq_khz;
+	mw = (u64)coeff * mv * mv * (*freq / 1000);
+	do_div(mw, 1000000000);
+	*power = mw;
+	return 0;
+}
+#endif
+
 int turbo_is_inited;
 static int _mt_cpufreq_init(struct cpufreq_policy *policy)
 {
@@ -1199,7 +1240,11 @@ static int _mt_cpufreq_init(struct cpufreq_policy *policy)
 	int pd_ret = -EINVAL;
 	unsigned long flags;
 	struct device *cpu_dev;
+#ifdef CONFIG_MACH_MT6765
+	struct em_data_callback em_cb = EM_DATA_CB(mtk_cpufreq_get_cpu_power);
+#else
 	struct em_data_callback em_cb = EM_DATA_CB(of_dev_pm_opp_get_cpu_power);
+#endif
 
 	FUNC_ENTER(FUNC_LV_MODULE);
 
