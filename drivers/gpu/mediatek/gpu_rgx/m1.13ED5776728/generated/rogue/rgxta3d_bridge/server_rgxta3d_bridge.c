@@ -90,13 +90,30 @@ PVRSRVBridgeRGXCreateHWRTDataSet(IMG_UINT32 ui32DispatchTableEntry,
 				 IMG_UINT8 * psRGXCreateHWRTDataSetOUT_UI8,
 				 CONNECTION_DATA * psConnection)
 {
-	PVRSRV_BRIDGE_IN_RGXCREATEHWRTDATASET *psRGXCreateHWRTDataSetIN =
-	    (PVRSRV_BRIDGE_IN_RGXCREATEHWRTDATASET *)
+	PVRSRV_BRIDGE_OUT_RGXCREATEHWRTDATASET *out =
+		(PVRSRV_BRIDGE_OUT_RGXCREATEHWRTDATASET *)psRGXCreateHWRTDataSetOUT_UI8;
+
+	PVR_UNREFERENCED_PARAMETER(ui32DispatchTableEntry);
+	PVR_UNREFERENCED_PARAMETER(psRGXCreateHWRTDataSetIN_UI8);
+	PVR_UNREFERENCED_PARAMETER(psConnection);
+	out->eError = PVRSRV_ERROR_NOT_IMPLEMENTED;
+	return 0;
+}
+
+static IMG_INT
+PVRSRVBridgeRGXCreateHWRTDataSet2(IMG_UINT32 ui32DispatchTableEntry,
+				 IMG_UINT8 * psRGXCreateHWRTDataSetIN_UI8,
+				 IMG_UINT8 * psRGXCreateHWRTDataSetOUT_UI8,
+				 CONNECTION_DATA * psConnection)
+{
+	PVRSRV_BRIDGE_IN_RGXCREATEHWRTDATASET2 *psRGXCreateHWRTDataSetIN =
+	    (PVRSRV_BRIDGE_IN_RGXCREATEHWRTDATASET2 *)
 	    IMG_OFFSET_ADDR(psRGXCreateHWRTDataSetIN_UI8, 0);
 	PVRSRV_BRIDGE_OUT_RGXCREATEHWRTDATASET *psRGXCreateHWRTDataSetOUT =
 	    (PVRSRV_BRIDGE_OUT_RGXCREATEHWRTDATASET *)
 	    IMG_OFFSET_ADDR(psRGXCreateHWRTDataSetOUT_UI8, 0);
 
+	DEVMEMINT_RESERVATION2 *psReservation = NULL;
 	RGX_FREELIST **psapsFreeListsInt = NULL;
 	IMG_HANDLE *hapsFreeListsInt2 = NULL;
 	RGX_KM_HW_RT_DATASET *psKmHwRTDataSet0Int = NULL;
@@ -169,6 +186,8 @@ PVRSRVBridgeRGXCreateHWRTDataSet(IMG_UINT32 ui32DispatchTableEntry,
 		ui32NextOffset += RGXFW_MAX_FREELISTS * sizeof(IMG_HANDLE);
 	}
 
+	psRGXCreateHWRTDataSetOUT->hKmHwRTDataSet0 = NULL;
+	psRGXCreateHWRTDataSetOUT->hKmHwRTDataSet1 = NULL;
 	/* Copy the data over */
 	if (RGXFW_MAX_FREELISTS * sizeof(IMG_HANDLE) > 0)
 	{
@@ -187,6 +206,15 @@ PVRSRVBridgeRGXCreateHWRTDataSet(IMG_UINT32 ui32DispatchTableEntry,
 
 	/* Lock over handle lookup. */
 	LockHandle(psConnection->psHandleBase);
+	psRGXCreateHWRTDataSetOUT->eError = PVRSRVLookupHandleUnlocked(
+		psConnection->psHandleBase, (void **)&psReservation,
+		psRGXCreateHWRTDataSetIN->hMListReservation,
+		PVRSRV_HANDLE_TYPE_DEVMEMINT_RESERVATION2, IMG_TRUE);
+	if (psRGXCreateHWRTDataSetOUT->eError != PVRSRV_OK)
+	{
+		UnlockHandle(psConnection->psHandleBase);
+		goto RGXCreateHWRTDataSet_exit;
+	}
 
 	{
 		IMG_UINT32 i;
@@ -214,10 +242,9 @@ PVRSRVBridgeRGXCreateHWRTDataSet(IMG_UINT32 ui32DispatchTableEntry,
 	UnlockHandle(psConnection->psHandleBase);
 
 	psRGXCreateHWRTDataSetOUT->eError =
-	    RGXCreateHWRTDataSet(psConnection, OSGetDevNode(psConnection),
+	    RGXCreateHWRTDataSet2(psConnection, OSGetDevNode(psConnection),
 				 psRGXCreateHWRTDataSetIN->ssVHeapTableDevVAddr,
-				 psRGXCreateHWRTDataSetIN->sPMMlistDevVAddr0,
-				 psRGXCreateHWRTDataSetIN->sPMMlistDevVAddr1,
+				 psReservation,
 				 psapsFreeListsInt,
 				 psRGXCreateHWRTDataSetIN->ui32PPPScreen,
 				 psRGXCreateHWRTDataSetIN->ui64MultiSampleCtl,
@@ -289,6 +316,12 @@ PVRSRVBridgeRGXCreateHWRTDataSet(IMG_UINT32 ui32DispatchTableEntry,
 				      _RGXCreateHWRTDataSetpsKmHwRTDataSet1IntRelease);
 	if (unlikely(psRGXCreateHWRTDataSetOUT->eError != PVRSRV_OK))
 	{
+		/* The first object already belongs to its handle. */
+		PVRSRVReleaseHandleUnlocked(psConnection->psHandleBase,
+			psRGXCreateHWRTDataSetOUT->hKmHwRTDataSet0,
+			PVRSRV_HANDLE_TYPE_RGX_KM_HW_RT_DATASET);
+		psKmHwRTDataSet0Int = NULL;
+		psRGXCreateHWRTDataSetOUT->hKmHwRTDataSet0 = NULL;
 		UnlockHandle(psConnection->psHandleBase);
 		goto RGXCreateHWRTDataSet_exit;
 	}
@@ -300,6 +333,11 @@ RGXCreateHWRTDataSet_exit:
 
 	/* Lock over handle lookup cleanup. */
 	LockHandle(psConnection->psHandleBase);
+
+	if (psReservation)
+		PVRSRVReleaseHandleUnlocked(psConnection->psHandleBase,
+			psRGXCreateHWRTDataSetIN->hMListReservation,
+			PVRSRV_HANDLE_TYPE_DEVMEMINT_RESERVATION2);
 
 	if (hapsFreeListsInt2)
 	{
@@ -2880,6 +2918,12 @@ PVRSRV_ERROR InitRGXTA3DBridge(void)
 			      sizeof(PVRSRV_BRIDGE_IN_RGXCREATEFREELIST2),
 			      sizeof(PVRSRV_BRIDGE_OUT_RGXCREATEFREELIST2));
 
+	SetDispatchTableEntry(PVRSRV_BRIDGE_RGXTA3D,
+			      PVRSRV_BRIDGE_RGXTA3D_RGXCREATEHWRTDATASET2,
+			      PVRSRVBridgeRGXCreateHWRTDataSet2, NULL,
+			      sizeof(PVRSRV_BRIDGE_IN_RGXCREATEHWRTDATASET2),
+			      sizeof(PVRSRV_BRIDGE_OUT_RGXCREATEHWRTDATASET));
+
 	return PVRSRV_OK;
 }
 
@@ -2939,6 +2983,8 @@ PVRSRV_ERROR DeinitRGXTA3DBridge(void)
 
 	UnsetDispatchTableEntry(PVRSRV_BRIDGE_RGXTA3D,
 				PVRSRV_BRIDGE_RGXTA3D_RGXCREATEFREELIST2);
+	UnsetDispatchTableEntry(PVRSRV_BRIDGE_RGXTA3D,
+				PVRSRV_BRIDGE_RGXTA3D_RGXCREATEHWRTDATASET2);
 
 	return PVRSRV_OK;
 }

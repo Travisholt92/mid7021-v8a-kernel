@@ -141,6 +141,7 @@ static struct _PMR_CTX_
  */
 struct _PMR_
 {
+	IMG_BOOL bExclusiveUse;
 	/* This object is strictly refcounted. References include:
 	 * - mapping
 	 * - live handles (to this object)
@@ -392,6 +393,7 @@ _PMRCreate(PMR_SIZE_T uiLogicalSize,
 	PVR_RETURN_IF_NOMEM(pvPMRLinAddr);
 
 	psPMR = (PMR *) pvPMRLinAddr;
+	psPMR->bExclusiveUse = IMG_FALSE;
 	psMappingTable = IMG_OFFSET_ADDR(pvPMRLinAddr, sizeof(*psPMR));
 
 	/* Setup the mapping table */
@@ -1700,6 +1702,18 @@ PMRMMapPMR(PMR *psPMR, PMR_MMAP_DATA pOSMMapData, PVRSRV_MEMALLOCFLAGS_T uiFlags
 	}
 
 	return OSMMapPMRGeneric(psPMR, pOSMMapData);
+}
+
+/* A PM metadata allocation belongs to a single live consumer. */
+IMG_BOOL PMR_SetExclusiveUse(PMR *psPMR, IMG_BOOL bAcquire)
+{
+	IMG_BOOL bChanged;
+
+	PMRLockPMR(psPMR);
+	bChanged = psPMR->bExclusiveUse != bAcquire;
+	psPMR->bExclusiveUse = bAcquire;
+	PMRUnlockPMR(psPMR);
+	return bChanged;
 }
 
 void

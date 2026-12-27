@@ -1554,11 +1554,72 @@ for (ui32Loop = 0; ui32Loop < RGXFW_MAX_FREELISTS; ui32Loop++) {
 }
 
 /* Create set of HWRTData(s) and bind it with a shared FW HWRTDataCommon */
-PVRSRV_ERROR RGXCreateHWRTDataSet(CONNECTION_DATA      *psConnection,
+/* The Rogue PM needs one page-table entry per 2 MiB, then directory
+ * and catalogue entries. Each of the two HWRTs starts on a 4 KiB page.
+ */
+static IMG_UINT64 RGXCalcMListSize(RGX_FREELIST **lists)
+{
+	IMG_UINT64 pages = (IMG_UINT64)lists[0]->ui32MaxFLPages +
+			   lists[1]->ui32MaxFLPages;
+	IMG_UINT64 pt = MAX(pages >> 9, 1U);
+	IMG_UINT64 pd = MAX(pt >> 9, 1U);
+	IMG_UINT64 pc = MAX(pd >> 10, 1U);
+
+	return PVR_ALIGN((pt + pd + pc) * 8, 4096ULL);
+}
+
+static void ReleaseMList(RGX_HWRTDATA_COMMON_COOKIE *cookie)
+{
+	if (cookie->psMListPMR)
+	{
+		PMR_SetExclusiveUse(cookie->psMListPMR, IMG_FALSE);
+		PMRUnrefPMR(cookie->psMListPMR);
+		DevmemIntReservationRelease(cookie->psMListReservation);
+	}
+}
+
+static PVRSRV_ERROR AcquireMList(PVRSRV_DEVICE_NODE *dev,
+		DEVMEMINT_RESERVATION2 *reservation, IMG_UINT64 required,
+		RGX_HWRTDATA_COMMON_COOKIE *cookie, IMG_DEV_VIRTADDR *addr)
+{
+	PMR *pmr;
+	IMG_DEVMEM_SIZE_T size;
+	PVRSRV_MEMALLOCFLAGS_T flags;
+	PVRSRV_ERROR err;
+
+	if (!DevmemIntReservationAcquire(reservation))
+		return PVRSRV_ERROR_REFCOUNT_OVERFLOW;
+	err = DevmemIntGetReservationData(reservation, &pmr, addr);
+	if (err != PVRSRV_OK)
+		goto release;
+	err = PMR_LogicalSize(pmr, &size);
+	if (err != PVRSRV_OK)
+		goto release;
+	flags = PMR_Flags(pmr);
+	err = PVRSRV_ERROR_INVALID_PARAMS;
+	if (PMR_DeviceNode(pmr) != dev || PMR_IsSparse(pmr) || size < required)
+		goto release;
+	err = PVRSRV_ERROR_INVALID_FLAGS;
+	if (!(flags & PVRSRV_MEMALLOCFLAG_DEVICE_FLAG(PMMETA_PROTECT)) ||
+	    PVRSRV_CHECK_CPU_READABLE(flags) || PVRSRV_CHECK_CPU_WRITEABLE(flags) ||
+	    PVRSRV_CHECK_CPU_CACHED(flags) || PVRSRV_CHECK_CPU_CACHE_COHERENT(flags) ||
+	    PVRSRV_CHECK_CPU_CACHE_INCOHERENT(flags))
+		goto release;
+	if (!PMR_SetExclusiveUse(pmr, IMG_TRUE))
+		goto release;
+	PMRRefPMR(pmr);
+	cookie->psMListPMR = pmr;
+	cookie->psMListReservation = reservation;
+	return PVRSRV_OK;
+release:
+	DevmemIntReservationRelease(reservation);
+	return err;
+}
+
+PVRSRV_ERROR RGXCreateHWRTDataSet2(CONNECTION_DATA      *psConnection,
 		PVRSRV_DEVICE_NODE	*psDeviceNode,
 		IMG_DEV_VIRTADDR	psVHeapTableDevVAddr,
-		IMG_DEV_VIRTADDR		psPMMListDevVAddr_0,
-		IMG_DEV_VIRTADDR		psPMMListDevVAddr_1,
+		DEVMEMINT_RESERVATION2 *psMListReservation,
 		RGX_FREELIST			*apsFreeLists[RGXFW_MAX_FREELISTS],
 		IMG_UINT32           ui32ScreenPixelMax,
 		IMG_UINT64           ui64MultiSampleCtl,
@@ -1596,6 +1657,9 @@ PVRSRV_ERROR RGXCreateHWRTDataSet(CONNECTION_DATA      *psConnection,
 	DEVMEM_MEMDESC				*psHWRTDataCommonFwMemDesc;
 	RGXFWIF_DEV_VIRTADDR		sHWRTDataCommonFwAddr;
 
+	IMG_DEV_VIRTADDR psPMMListDevVAddr_0, psPMMListDevVAddr_1;
+	IMG_UINT64 stride = RGXCalcMListSize(apsFreeLists);
+
 	/* Prepare KM cleanup object for HWRTDataCommon FW object */
 	psHWRTDataCommonCookie = OSAllocZMem(sizeof(*psHWRTDataCommonCookie));
 	if (psHWRTDataCommonCookie == NULL)
@@ -1603,6 +1667,12 @@ PVRSRV_ERROR RGXCreateHWRTDataSet(CONNECTION_DATA      *psConnection,
 		eError = PVRSRV_ERROR_OUT_OF_MEMORY;
 		goto err_HWRTDataCommonCookieAlloc;
 	}
+
+	eError = AcquireMList(psDeviceNode, psMListReservation, 2 * stride,
+			      psHWRTDataCommonCookie, &psPMMListDevVAddr_0);
+	if (eError != PVRSRV_OK)
+		goto err_HWRTDataCommonAlloc;
+	psPMMListDevVAddr_1.uiAddr = psPMMListDevVAddr_0.uiAddr + stride;
 
 	/*
 	 * This FW common context is only mapped into kernel for initialisation.
@@ -1747,6 +1817,7 @@ err_HWRTDataCommonVA:
 err_HWRTDataCommonFwAddr:
 	DevmemFwUnmapAndFree(psDevInfo, psHWRTDataCommonFwMemDesc);
 err_HWRTDataCommonAlloc:
+	ReleaseMList(psHWRTDataCommonCookie);
 	OSFreeMem(psHWRTDataCommonCookie);
 err_HWRTDataCommonCookieAlloc:
 
@@ -1816,6 +1887,7 @@ if (psCommonCookie->ui32RefCount == 0)
 
 		DevmemFwUnmapAndFree(psDevNode->pvDevice,
 		psCommonCookie->psHWRTDataCommonFwMemDesc);
+		ReleaseMList(psCommonCookie);
 		OSFreeMem(psCommonCookie);
 	}
 
@@ -1913,6 +1985,11 @@ PVRSRV_ERROR RGXCreateFreeList2(CONNECTION_DATA			*psConnection,
 	}
 
 	/* Ref the PMR to prevent resource being destroyed before use */
+	if (!PMR_SetExclusiveUse(psFreeListPMR, IMG_TRUE))
+	{
+		eError = PVRSRV_ERROR_INVALID_PARAMS;
+		goto ErrorAllocHost;
+	}
 	PMRRefPMR(psFreeListPMR);
 
 	if (OSGetPageShift() > RGX_BIF_PM_PHYSICAL_PAGE_ALIGNSHIFT)
@@ -1949,7 +2026,7 @@ PVRSRV_ERROR RGXCreateFreeList2(CONNECTION_DATA			*psConnection,
 		        "%s: failed to allocate host data structure",
 		        __func__));
 		eError = PVRSRV_ERROR_OUT_OF_MEMORY;
-		goto ErrorAllocHost;
+		goto ErrorFreeListPMR;
 	}
 
 	/*
@@ -2126,11 +2203,13 @@ FWFreeListCpuMap:
 
 ErrorSetFwAddr:
 	DevmemFwUnmapAndFree(psDevInfo, psFWFreelistMemDesc);
-	PMRUnrefPMR(psFreeList->psFreeListPMR);
 
 FWFreeListAlloc:
 	OSFreeMem(psFreeList);
 
+ErrorFreeListPMR:
+	PMR_SetExclusiveUse(psFreeListPMR, IMG_FALSE);
+	PMRUnrefPMR(psFreeListPMR);
 ErrorAllocHost:
 	DevmemIntReservationRelease(psFreeListReservation);
 
@@ -2222,6 +2301,7 @@ PVRSRV_ERROR RGXDestroyFreeList(RGX_FREELIST *psFreeList)
 	PVR_ASSERT(psFreeList->ui32CurrentFLPages == 0);
 
 	/* Remove reference from the PMR and reservation resources */
+	PMR_SetExclusiveUse(psFreeList->psFreeListPMR, IMG_FALSE);
 	PMRUnrefPMR(psFreeList->psFreeListPMR);
 	DevmemIntReservationRelease(psFreeList->psFreeListReservation);
 
