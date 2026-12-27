@@ -1041,6 +1041,121 @@ OPP_TBL(L,   C62DLY, 8, L); /* opp_tbl_L_e8_0   */
 OPP_TBL(LL,  C62DLY, 8, LL); /* opp_tbl_LL_e8_0  */
 OPP_TBL(CCI, C62DLY, 8, CCI); /* opp_tbl_CCI_e8_0 */
 /* v1.2 */
+
+static struct mt_cpu_freq_info opp_tbl_L_e9_0[] = {
+	OP(2301000, 120000),
+	OP(2215000, 115000),
+	OP(2139000, 110000),
+	OP(2074000, 105625),
+	OP(2009000, 101875),
+	OP(1944000, 97500),
+	OP(1879000, 93750),
+	OP(1814000, 89375),
+	OP(1750000, 85000),
+	OP(1617000, 81250),
+	OP(1484000, 80000),
+	OP(1351000, 73750),
+	OP(1218000, 69375),
+	OP(1085000, 65625),
+	OP(979000, 62500),
+	OP(900000, 60000),
+};
+
+static struct mt_cpu_freq_info opp_tbl_LL_e9_0[] = {
+	OP(1800000, 120000),
+	OP(1682000, 115000),
+	OP(1579000, 110000),
+	OP(1491000, 105625),
+	OP(1402000, 101875),
+	OP(1314000, 97500),
+	OP(1226000, 93750),
+	OP(1138000, 89750),
+	OP(1050000, 85000),
+	OP(948000, 81250),
+	OP(846000, 80000),
+	OP(745000, 73750),
+	OP(643000, 69375),
+	OP(542000, 65625),
+	OP(501000, 64375),
+	OP(400000, 60000),
+};
+
+static struct mt_cpu_freq_info opp_tbl_CCI_e9_0[] = {
+	OP(1051000, 120000),
+	OP(1000000, 115000),
+	OP(955000, 110000),
+	OP(917000, 106250),
+	OP(878000, 101875),
+	OP(840000, 97500),
+	OP(801000, 93750),
+	OP(763000, 89375),
+	OP(724000, 85000),
+	OP(658000, 81250),
+	OP(592000, 80000),
+	OP(525000, 73750),
+	OP(459000, 69375),
+	OP(392000, 65625),
+	OP(339000, 62500),
+	OP(300000, 60000),
+};
+
+static struct mt_cpu_freq_info opp_tbl_L_e10_0[] = {
+	OP(2200000, 120000),
+	OP(2130000, 115000),
+	OP(2068000, 110000),
+	OP(2015000, 105625),
+	OP(1962000, 101875),
+	OP(1909000, 97500),
+	OP(1856000, 93750),
+	OP(1803000, 89375),
+	OP(1750000, 85000),
+	OP(1617000, 81250),
+	OP(1484000, 80000),
+	OP(1351000, 73750),
+	OP(1218000, 69375),
+	OP(1085000, 65625),
+	OP(979000, 62500),
+	OP(900000, 60000),
+};
+
+static struct mt_cpu_freq_info opp_tbl_LL_e10_0[] = {
+	OP(1600000, 120000),
+	OP(1515000, 115000),
+	OP(1439000, 110000),
+	OP(1374000, 105625),
+	OP(1309000, 101875),
+	OP(1244000, 97500),
+	OP(1179000, 93750),
+	OP(1114000, 89375),
+	OP(1050000, 85000),
+	OP(948000, 81250),
+	OP(846000, 80000),
+	OP(745000, 73750),
+	OP(643000, 69375),
+	OP(542000, 65625),
+	OP(501000, 64375),
+	OP(400000, 60000),
+};
+
+static struct mt_cpu_freq_info opp_tbl_CCI_e10_0[] = {
+	OP(1048000, 120000),
+	OP(997000, 115000),
+	OP(953000, 110000),
+	OP(915000, 106250),
+	OP(877000, 101875),
+	OP(839000, 97500),
+	OP(801000, 93750),
+	OP(763000, 89375),
+	OP(724000, 85000),
+	OP(658000, 81250),
+	OP(592000, 80000),
+	OP(525000, 73750),
+	OP(459000, 69375),
+	OP(392000, 65625),
+	OP(339000, 62500),
+	OP(300000, 60000),
+};
+
 struct opp_tbl_info opp_tbls[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 	/* L */
 	{
@@ -1062,6 +1177,10 @@ struct opp_tbl_info opp_tbls[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 				ARRAY_SIZE(opp_tbl_L_e7_0) },
 		[CPU_LEVEL_8] = { opp_tbl_L_e8_0,
 				ARRAY_SIZE(opp_tbl_L_e8_0) },
+		[CPU_LEVEL_9] = { opp_tbl_L_e9_0,
+				ARRAY_SIZE(opp_tbl_L_e9_0) },
+		[CPU_LEVEL_10] = { opp_tbl_L_e10_0,
+				ARRAY_SIZE(opp_tbl_L_e10_0) },
 	},
 	/* LL */
 	{
@@ -1083,6 +1202,10 @@ struct opp_tbl_info opp_tbls[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 				ARRAY_SIZE(opp_tbl_LL_e7_0) },
 		[CPU_LEVEL_8] = { opp_tbl_LL_e8_0,
 				ARRAY_SIZE(opp_tbl_LL_e8_0) },
+		[CPU_LEVEL_9] = { opp_tbl_LL_e9_0,
+				ARRAY_SIZE(opp_tbl_LL_e9_0) },
+		[CPU_LEVEL_10] = { opp_tbl_LL_e10_0,
+				ARRAY_SIZE(opp_tbl_LL_e10_0) },
 	},
 	/* CCI */
 	{
@@ -1104,6 +1227,10 @@ struct opp_tbl_info opp_tbls[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 				ARRAY_SIZE(opp_tbl_CCI_e7_0) }, //C62D
 		[CPU_LEVEL_8] = { opp_tbl_CCI_e8_0,
 				ARRAY_SIZE(opp_tbl_CCI_e8_0) }, //C62DLY
+		[CPU_LEVEL_9] = { opp_tbl_CCI_e9_0,
+				ARRAY_SIZE(opp_tbl_CCI_e9_0) },
+		[CPU_LEVEL_10] = { opp_tbl_CCI_e10_0,
+				ARRAY_SIZE(opp_tbl_CCI_e10_0) },
 	},
 };
 
@@ -1657,6 +1784,121 @@ static struct mt_cpu_freq_method opp_tbl_method_CCI_C62DLY[] = {
 	FP(4,	2),
 };
 /* v1.2 */
+
+static struct mt_cpu_freq_method opp_tbl_method_L_C65OD[] = {
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+};
+
+static struct mt_cpu_freq_method opp_tbl_method_LL_C65OD[] = {
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 2),
+};
+
+static struct mt_cpu_freq_method opp_tbl_method_CCI_C65OD[] = {
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 2),
+	FP(4, 2),
+	FP(4, 2),
+	FP(4, 2),
+};
+
+static struct mt_cpu_freq_method opp_tbl_method_L_C65X[] = {
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(1, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+};
+
+static struct mt_cpu_freq_method opp_tbl_method_LL_C65X[] = {
+	FP(1, 1),
+	FP(1, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 2),
+};
+
+static struct mt_cpu_freq_method opp_tbl_method_CCI_C65X[] = {
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(2, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 1),
+	FP(4, 2),
+	FP(4, 2),
+	FP(4, 2),
+	FP(4, 2),
+};
+
 struct opp_tbl_m_info opp_tbls_m[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 	/* L */
 	{
@@ -1669,6 +1911,8 @@ struct opp_tbl_m_info opp_tbls_m[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 		[CPU_LEVEL_6] = { opp_tbl_method_L_C65R },
 		[CPU_LEVEL_7] = { opp_tbl_method_L_C62D },
 		[CPU_LEVEL_8] = { opp_tbl_method_L_C62DLY },
+		[CPU_LEVEL_9] = { opp_tbl_method_L_C65OD },
+		[CPU_LEVEL_10] = { opp_tbl_method_L_C65X },
 	},
 	/* LL */
 	{
@@ -1681,6 +1925,8 @@ struct opp_tbl_m_info opp_tbls_m[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 		[CPU_LEVEL_6] = { opp_tbl_method_LL_C65R },
 		[CPU_LEVEL_7] = { opp_tbl_method_LL_C62D },
 		[CPU_LEVEL_8] = { opp_tbl_method_LL_C62DLY },
+		[CPU_LEVEL_9] = { opp_tbl_method_LL_C65OD },
+		[CPU_LEVEL_10] = { opp_tbl_method_LL_C65X },
 	},
 	/* CCI */
 	{
@@ -1693,5 +1939,7 @@ struct opp_tbl_m_info opp_tbls_m[NR_MT_CPU_DVFS][NUM_CPU_LEVEL] = {
 		[CPU_LEVEL_6] = { opp_tbl_method_CCI_C65R },
 		[CPU_LEVEL_7] = { opp_tbl_method_CCI_C62D },
 		[CPU_LEVEL_8] = { opp_tbl_method_CCI_C62DLY },
+		[CPU_LEVEL_9] = { opp_tbl_method_CCI_C65OD },
+		[CPU_LEVEL_10] = { opp_tbl_method_CCI_C65X },
 	},
 };

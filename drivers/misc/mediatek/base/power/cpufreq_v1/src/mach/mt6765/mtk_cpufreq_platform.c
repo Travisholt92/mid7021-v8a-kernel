@@ -621,7 +621,13 @@ unsigned int _mt_cpufreq_get_cpu_level(void)
 	else
 		lv = CPU_LEVEL_3;
 
-	if (val_ly == 0x1) {
+	/* These segments take precedence over the generic LY fallback. */
+	if (val == 0x24)
+		lv = CPU_LEVEL_10;
+	else if ((val == 0x03 || val == 0x04 || val == 0x12) &&
+		 (efuse_ly & BIT(3)))
+		lv = CPU_LEVEL_9;
+	else if (val_ly == 0x1) {
 		if (val == 0x20)
 			lv = CPU_LEVEL_8;
 		else
