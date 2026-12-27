@@ -31,8 +31,6 @@
 #define MULTI_WRITE 1
 
 extern void c2599_runtime_clk_dump(void);
-extern void c2599_runtime_regulator_dump(void);
-extern void c2599_runtime_mclk_dump(void);
 
 static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
@@ -216,9 +214,7 @@ static kal_uint16 read_cmos_sensor(kal_uint32 addr)
 	int ret;
 	char pu_send_cmd[2] = {(char)((addr >> 8) & 0xff), (char)(addr & 0xff)};
 
-	c2599_runtime_mclk_dump();
 	c2599_runtime_clk_dump();
-	c2599_runtime_regulator_dump();
 	ret = iReadRegI2C(pu_send_cmd, 2, (u8 *)&get_byte, 1,
 		imgsensor.i2c_write_id);
 	pr_err("C2599DIAG SENSOR_READ reg=0x%04x id=0x%02x ret=%d data=0x%02x t_ns=%llu\n",
