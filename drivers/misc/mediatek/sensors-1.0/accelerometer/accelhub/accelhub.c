@@ -580,10 +580,10 @@ static int gsensor_factory_get_cali(int32_t data[3])
 	}
 #else
 	err = wait_for_completion_timeout(&obj->calibration_done,
-					  msecs_to_jiffies(1000));
+					  msecs_to_jiffies(3000));
 	if (!err) {
-		pr_err("%s always get cali data!\n", __func__);
-		/*return -1;*/
+		pr_err("%s calibration timed out\n", __func__);
+		return -1;
 	}
 	spin_lock(&calibration_lock);
 	data[ACCELHUB_AXIS_X] = obj->static_cali[ACCELHUB_AXIS_X];
