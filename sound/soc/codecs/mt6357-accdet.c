@@ -1342,11 +1342,10 @@ static void accdet_queue_work(void)
 		pr_notice("Error: %s (%d)\n", __func__, ret);
 }
 
-/* CC notifications can precede the codec's late init. Serialize the
- * desired state with PMIC EINT0 and keep button IRQs on the normal path.
+/* CC may attach before ACCDET finishes initialization. Coalesce
+ * duplicate notifications and preserve the PMIC moisture state.
  */
 static DEFINE_MUTEX(jack_lock);
-static bool jack_online;
 static bool jack_ready;
 static bool typec_audio;
 
@@ -1376,7 +1375,7 @@ EXPORT_SYMBOL_GPL(typec_headphone_irq_handler);
 
 static void typec_jack_ready(void)
 {
-	jack_ready = jack_online;
+	jack_ready = true;
 	if (typec_audio)
 		typec_apply_jack();
 }
@@ -1387,11 +1386,6 @@ static int pmic_eint_queue_work(int eintID)
 
 	if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT0)) {
 		if (eintID == PMIC_EINT0) {
-			/* A routed USB accessory owns insertion until CC detach. */
-			if (typec_audio ||
-			    (accdet->cur_eint_state == EINT_PLUG_OUT &&
-			     accdet->eint_id == M_PLUG_OUT))
-				return 0;
 			if (accdet->cur_eint_state == EINT_PLUG_IN) {
 				accdet_set_debounce(eint_state000,
 						ACCDET_EINT0_DEB_IN_256);
@@ -1601,13 +1595,14 @@ void accdet_irq_handle(void)
 static irqreturn_t mtk_accdet_irq_handler_thread(int irq, void *data)
 {
 	mutex_lock(&jack_lock);
-	if (jack_online)
+	if (jack_ready || atomic_read(&accdet_first))
 		accdet_irq_handle();
 	mutex_unlock(&jack_lock);
 
 	return IRQ_HANDLED;
 }
 
+#ifndef CONFIG_SND_SOC_MID7021
 static irqreturn_t ex_eint_handler(int irq, void *data)
 {
 	int ret = 0;
@@ -1698,6 +1693,7 @@ static inline int ext_eint_setup(struct platform_device *platform_device)
 
 	return 0;
 }
+#endif
 
 static int accdet_get_dts_data(void)
 {
@@ -1755,6 +1751,11 @@ static int accdet_get_dts_data(void)
 	else if (tmp == 1)
 		accdet->data->caps |= ACCDET_AP_GPIO_EINT;
 
+	/* On MID7021 the Type-C controller reports insertion and removal.
+	 * Leave the PMIC jack EINT capability bits clear, even on trees
+	 * that retain the legacy headset-eint-num property.
+	 */
+#ifndef CONFIG_SND_SOC_MID7021
 	ret = of_property_read_u32(node,
 			"headset-eint-num", &tmp);
 	if (ret)
@@ -1765,6 +1766,7 @@ static int accdet_get_dts_data(void)
 		accdet->data->caps |= ACCDET_PMIC_EINT1;
 	else if (tmp == 2)
 		accdet->data->caps |= ACCDET_PMIC_BI_EINT;
+#endif
 
 	ret = of_property_read_u32(node,
 			"headset-eint-trig-mode", &tmp);
@@ -1988,21 +1990,22 @@ static inline void accdet_init(void)
 void accdet_late_init(unsigned long data)
 {
 	pr_info("%s()  now init accdet!\n", __func__);
-	mutex_lock(&jack_lock);
-	if (jack_online && atomic_cmpxchg(&accdet_first, 1, 0)) {
+	if (atomic_cmpxchg(&accdet_first, 1, 0)) {
 		del_timer_sync(&accdet_init_timer);
 		accdet_init();
 		accdet_init_debounce();
 		accdet_init_once();
-		typec_jack_ready();
-	}
-	mutex_unlock(&jack_lock);
+	} else
+		pr_info("%s inited dts fail\n", __func__);
 }
 EXPORT_SYMBOL(accdet_late_init);
 
 static void delay_init_work_callback(struct work_struct *work)
 {
+	mutex_lock(&jack_lock);
 	accdet_late_init(0);
+	typec_jack_ready();
+	mutex_unlock(&jack_lock);
 }
 
 static void delay_init_timerhandler(struct timer_list *t)
@@ -2263,23 +2266,22 @@ static int accdet_probe(struct platform_device *pdev)
 		ret = -1;
 		goto err_create_workqueue;
 	}
+#ifndef CONFIG_SND_SOC_MID7021
 	if (HAS_CAP(accdet->data->caps, ACCDET_AP_GPIO_EINT)) {
 		accdet->accdet_eint_type = IRQ_TYPE_LEVEL_LOW;
 		ret = ext_eint_setup(pdev);
 		if (ret)
 			destroy_workqueue(accdet->eint_workqueue);
 	}
+#endif
 
 	ret = accdet_create_attr(&accdet_driver.driver);
 	if (ret) {
 		pr_notice("%s create_attr fail, ret = %d\n", __func__, ret);
 		goto err_create_workqueue;
 	}
-	mutex_lock(&jack_lock);
-	jack_online = true;
 	atomic_set(&accdet_first, 1);
 	mod_timer(&accdet_init_timer, (jiffies + ACCDET_INIT_WAIT_TIMER));
-	mutex_unlock(&jack_lock);
 
 	pr_info("%s done!\n", __func__);
 	return 0;
@@ -2298,11 +2300,12 @@ err_chrdevregion:
 
 static int accdet_remove(struct platform_device *pdev)
 {
+	del_timer_sync(&accdet_init_timer);
+	cancel_work_sync(&accdet->delay_init_work);
 	mutex_lock(&jack_lock);
 	jack_ready = false;
-	jack_online = false;
+	atomic_set(&accdet_first, 0);
 	mutex_unlock(&jack_lock);
-	del_timer_sync(&accdet_init_timer);
 	del_timer_sync(&micbias_timer);
 	destroy_workqueue(accdet->eint_workqueue);
 	destroy_workqueue(accdet->dis_micbias_workqueue);
