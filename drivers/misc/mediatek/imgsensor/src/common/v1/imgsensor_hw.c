@@ -170,15 +170,6 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 	char str_index[LENGTH_FOR_SNPRINTF];
 	int ret = 0;
 
-	pr_info(
-		"sensor_idx %d, power %d curr_sensor_name %s, enable list %s\n",
-		sensor_idx,
-		pwr_status,
-		curr_sensor_name,
-		phw->enable_sensor_by_index[(uint32_t)sensor_idx] == NULL
-		? "NULL"
-		: phw->enable_sensor_by_index[(uint32_t)sensor_idx]);
-
 #ifdef MID7021_CAMERA_SLOTS
 	/* Slot filtering must also work without camN_enable_sensor properties. */
 	if (!curr_sensor_name ||
@@ -190,6 +181,15 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 	     !strstr(curr_sensor_name, "_sub_")))
 		return IMGSENSOR_RETURN_ERROR;
 #endif
+
+	pr_info(
+		"sensor_idx %d, power %d curr_sensor_name %s, enable list %s\n",
+		sensor_idx,
+		pwr_status,
+		curr_sensor_name,
+		phw->enable_sensor_by_index[(uint32_t)sensor_idx] == NULL
+		? "NULL"
+		: phw->enable_sensor_by_index[(uint32_t)sensor_idx]);
 
 	if (phw->enable_sensor_by_index[(uint32_t)sensor_idx] &&
 	!strstr(phw->enable_sensor_by_index[(uint32_t)sensor_idx], curr_sensor_name))
