@@ -18,6 +18,8 @@
 #include <linux/mutex.h>
 #include <linux/of.h>
 #include <linux/of_gpio.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/of_regulator.h>
 #include <linux/slab.h>
 #include <linux/time.h>
 #include <linux/workqueue.h>
@@ -69,6 +71,10 @@ struct hl7005_info {
 	unsigned int polling_interval;
 	bool polling_enabled;
 	bool charge_enabled;
+	bool boost;
+	bool stopping;
+	struct mutex mode_lock;
+	u8 identity;
 
 	const char *chg_dev_name;
 	int cd_gpio;
@@ -481,6 +487,93 @@ out:
 	return ret;
 }
 
+/* hkh20260609 hl7005_i2c_probe, c0b1560c..c0b157d4.
+ * Keep repeated writes: the OEM issues them even for unchanged fields.
+ * CD stays high throughout, including the temporary 0x0d input code.
+ */
+static int hcn37_modify(u8 reg, u8 keep, u8 bits)
+{
+	u8 val;
+	int ret = hl7005_read_byte(reg, &val);
+
+	return ret ? ret : hl7005_write_byte(reg, (val & keep) | bits);
+}
+
+static int hcn37_expect(u8 reg, u8 mask, u8 expected)
+{
+	u8 val;
+	int ret = hl7005_read_byte(reg, &val);
+
+	if (ret)
+		return ret;
+	return (val & mask) == expected ? 0 : -EIO;
+}
+
+/* Called before publishing the device. Never program the REG06 ceiling. */
+static int hcn37_hw_init(void)
+{
+	u8 status, safety;
+	int ret = hl7005_read_byte(HL7005_CON6, &safety);
+
+	if (!ret)
+		ret = hl7005_write_byte(HL7005_CON1, 0xb8);
+	if (!ret)
+		ret = hl7005_write_byte(HL7005_CON5, 0x44);
+	if (!ret)
+		ret = hl7005_write_byte(HL7005_CON7, 0x0d);
+	if (!ret)
+		ret = hl7005_write_byte(HL7005_CON4, 0x32);
+	if (!ret)
+		ret = hl7005_read_byte(HL7005_CON0, &status);
+	if (!ret && !(status & 0x30)) {
+		ret = hcn37_modify(HL7005_CON7, 0xff, 8);
+		if (!ret)
+			ret = hcn37_modify(HL7005_CON7, 0xf8, 1);
+	}
+	if (!ret)
+		ret = hl7005_write_byte(HL7005_CON7, 0x0d);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON4, 0x77, 0);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON5, 0xf8, 4);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON4, 0x78, 3);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON1, 0xff, 8);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON1, 0xfd, 0);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON1, 0xfe, 0);
+	if (!ret)
+		ret = hcn37_modify(HL7005_CON1, 0xfb, 0);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON1, 0xff, 0xb8);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON4, 0x7f, 0x33);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON5, 0xe7, 0x44);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON7, 0xff, 0x0d);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON6, 0xff, safety);
+	if (ret)
+		return ret;
+
+	/* End the OEM sequence in standby until BC1.2 and JEITA are ready. */
+	ret = hl7005_update_bits(HL7005_CON1, BIT(CON1_CE_SHIFT), BIT(CON1_CE_SHIFT));
+	if (!ret)
+		ret = hl7005_update_bits(HL7005_CON2, BIT(CON2_OTG_EN_SHIFT), 0);
+	if (!ret)
+		ret = eta6937_set_input_current_ua(500000);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON1, 0xff, 0x7c);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON7, 8, 0);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON2, 1, 0);
+	return ret;
+}
+
 static int eta6937_hw_init(struct hl7005_info *info)
 {
 	u8 control_mask;
@@ -588,42 +681,48 @@ static int hl7005_do_event(struct charger_device *chg_dev,
 static int hl7005_enable_charging(struct charger_device *chg_dev, bool enable)
 {
 	struct hl7005_info *info = g_info;
-	u8 mask;
 	int ret;
 
 	if (!info)
 		return -ENODEV;
 
+	mutex_lock(&info->mode_lock);
+	if (info->stopping || info->boost) {
+		ret = enable ? -EBUSY : 0;
+		goto out;
+	}
 	if (!enable) {
-		/*
-		 * CD is active-high: assert the physical disable first so a
-		 * failed I2C transaction still leaves charging disabled.
-		 */
 		eta6937_set_cd(info, 1);
 		info->charge_enabled = false;
-
-		return hl7005_update_bits(HL7005_CON1,
-					  BIT(CON1_CE_SHIFT),
+		ret = hl7005_update_bits(HL7005_CON1, BIT(CON1_CE_SHIFT),
 					  BIT(CON1_CE_SHIFT));
+		goto out;
 	}
-
-	mask = BIT(CON1_CE_SHIFT) |
-	       BIT(CON1_HZ_MODE_SHIFT) |
-	       BIT(CON1_OPA_MODE_SHIFT);
-
-	ret = hl7005_update_bits(HL7005_CON1, mask, 0);
-	if (ret < 0)
-		return ret;
-
-	/* CD=0 enables the physical charging path. */
-	eta6937_set_cd(info, 0);
-	info->charge_enabled = true;
-
-	return 0;
+	ret = hl7005_update_bits(HL7005_CON1, 7, 0);
+	if (!ret && info->identity == MID7021_HCN_ID)
+		ret = hcn37_expect(HL7005_CON1, 7, 0);
+	if (!ret) {
+		eta6937_set_cd(info, 0);
+		info->charge_enabled = true;
+	}
+out:
+	mutex_unlock(&info->mode_lock);
+	return ret;
 }
 
 static int hl7005_set_cv_voltage(struct charger_device *chg_dev, u32 cv_uv)
 {
+	int ret;
+
+	if (g_info && g_info->identity == MID7021_HCN_ID) {
+		if (cv_uv > 4400000)
+			return -ERANGE;
+		ret = eta6937_set_cv_uv(cv_uv);
+		if (ret)
+			return ret;
+		return hcn37_expect(HL7005_CON2, 0xfc,
+			((cv_uv - ETA6937_MIN_CV_UV) / ETA6937_CV_STEP_UV) << 2);
+	}
 	return eta6937_set_cv_uv(cv_uv);
 }
 
@@ -637,6 +736,19 @@ static int hl7005_get_current(struct charger_device *chg_dev, u32 *ichg_ua)
 
 static int hl7005_set_current(struct charger_device *chg_dev, u32 ichg_ua)
 {
+	u32 actual;
+	int ret;
+
+	if (g_info && g_info->identity == MID7021_HCN_ID) {
+		if (ichg_ua > 2000000)
+			return -ERANGE;
+		ret = eta6937_set_charge_current_ua(ichg_ua);
+		if (!ret)
+			ret = eta6937_get_charge_current_ua(&actual);
+		if (ret)
+			return ret;
+		return actual <= ichg_ua ? 0 : -ERANGE;
+	}
 	return eta6937_set_charge_current_ua(ichg_ua);
 }
 
@@ -653,7 +765,11 @@ static int hl7005_set_input_current(struct charger_device *chg_dev,
 				    u32 aicr_ua)
 {
 	u32 actual;
-	int ret = eta6937_set_input_current_ua(aicr_ua);
+	int ret;
+
+	if (g_info && g_info->identity == MID7021_HCN_ID && aicr_ua > 1500000)
+		return -ERANGE;
+	ret = eta6937_set_input_current_ua(aicr_ua);
 
 	if (ret)
 		return ret;
@@ -770,36 +886,93 @@ static enum alarmtimer_restart usbotg_timer_func(struct alarm *alarm,
 	return ALARMTIMER_NORESTART;
 }
 
-static int hl7005_charger_enable_otg(struct charger_device *chg_dev,
-				     bool enable)
+/* Stock sets OPA and OTG_EN together. Keep the physical gate closed
+ * during mode transitions, and never resume a previous charge profile.
+ */
+static int mid7021_boost(struct hl7005_info *info, bool enable)
 {
-	struct hl7005_info *info = g_info;
-	u8 mask;
-	u8 value;
-	int ret;
+	int ret, err;
 
-	if (!info)
-		return -ENODEV;
-
-	mask = BIT(CON1_HZ_MODE_SHIFT) |
-	       BIT(CON1_OPA_MODE_SHIFT);
-	value = enable ? BIT(CON1_OPA_MODE_SHIFT) : 0;
-
-	ret = hl7005_update_bits(HL7005_CON1, mask, value);
-	if (ret < 0)
-		return ret;
-
+	mutex_lock(&info->mode_lock);
+	if (enable && (info->stopping || info->charge_enabled)) {
+		ret = -EBUSY;
+		goto out;
+	}
+	eta6937_set_cd(info, 1);
+	enable_boost_polling(false);
+	info->boost = false;
+	ret = hl7005_update_bits(HL7005_CON1, 7, enable ? 5 : 4);
+	if (!ret)
+		ret = hl7005_update_bits(HL7005_CON2, 1, enable);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON1, 7, enable ? 5 : 4);
+	if (!ret)
+		ret = hcn37_expect(HL7005_CON2, 1, enable);
+	if (ret) {
+		err = hl7005_update_bits(HL7005_CON1, 7, 4);
+		if (!err)
+			hl7005_update_bits(HL7005_CON2, 1, 0);
+		goto out;
+	}
 	if (enable) {
-		/* CD must be low for the chip to leave hardware disable. */
+		info->boost = true;
 		eta6937_set_cd(info, 0);
 		enable_boost_polling(true);
-	} else {
-		enable_boost_polling(false);
-		eta6937_set_cd(info,
-				       info->charge_enabled ? 0 : 1);
 	}
+out:
+	mutex_unlock(&info->mode_lock);
+	return ret;
+}
 
-	return 0;
+static int mid7021_vbus_enable(struct regulator_dev *rdev)
+{
+	return mid7021_boost(rdev_get_drvdata(rdev), true);
+}
+
+static int mid7021_vbus_disable(struct regulator_dev *rdev)
+{
+	return mid7021_boost(rdev_get_drvdata(rdev), false);
+}
+
+static int mid7021_vbus_enabled(struct regulator_dev *rdev)
+{
+	struct hl7005_info *info = rdev_get_drvdata(rdev);
+
+	return READ_ONCE(info->boost);
+}
+
+static const struct regulator_ops mid7021_vbus_ops = {
+	.enable = mid7021_vbus_enable,
+	.disable = mid7021_vbus_disable,
+	.is_enabled = mid7021_vbus_enabled,
+};
+
+static const struct regulator_desc mid7021_vbus_desc = {
+	.name = "usb-otg-vbus",
+	.owner = THIS_MODULE,
+	.type = REGULATOR_VOLTAGE,
+	.n_voltages = 1,
+	.fixed_uV = 5000000,
+	.ops = &mid7021_vbus_ops,
+};
+
+static int mid7021_register_vbus(struct hl7005_info *info)
+{
+	struct regulator_config cfg = { .dev = info->dev, .driver_data = info };
+	struct regulator_dev *rdev;
+
+	cfg.of_node = of_find_node_by_path("/chg/usb-otg-vbus");
+	if (!cfg.of_node)
+		return -ENODEV;
+	cfg.init_data = of_get_regulator_init_data(info->dev, cfg.of_node,
+						  &mid7021_vbus_desc);
+	if (!cfg.init_data) {
+		of_node_put(cfg.of_node);
+		return -EINVAL;
+	}
+	rdev = devm_regulator_register(info->dev, &mid7021_vbus_desc, &cfg);
+	of_node_put(cfg.of_node);
+	return PTR_ERR_OR_ZERO(rdev);
 }
 
 static struct charger_ops hl7005_chg_ops = {
@@ -812,7 +985,7 @@ static struct charger_ops hl7005_chg_ops = {
 	.set_constant_voltage = hl7005_set_cv_voltage,
 	.kick_wdt = hl7005_reset_watch_dog_timer,
 	.is_charging_done = hl7005_get_charging_status,
-	.enable_otg = hl7005_charger_enable_otg,
+	/* VBUS is owned exclusively by the board regulator. */
 	.event = hl7005_do_event,
 };
 
@@ -876,37 +1049,20 @@ static int hl7005_driver_probe(struct i2c_client *client,
 		goto err_release_client;
 	}
 
-	if (identity == MID7021_HCN_ID) {
-		u8 legacy, safety, ext;
-
-		/* The OEM groups 0x37 with 0x54 for current selection, but
-		 * uses a different startup sequence and droop policy. Collect
-		 * raw evidence before any GPIO action or charger writes.
-		 */
-		ret = hl7005_read_byte(HL7005_CON1, &legacy);
-		if (!ret)
-			ret = hl7005_read_byte(HL7005_CON6, &safety);
-		if (!ret)
-			ret = hl7005_read_byte(HL7005_CON7, &ext);
-		if (!ret)
-			dev_info(&client->dev,
-				 "stock variant REG03=37 REG01=%02x REG06=%02x REG07=%02x (read only)\n",
-				 legacy, safety, ext);
-		else
-			dev_warn(&client->dev, "REG03=37 diagnostic read failed: %d\n", ret);
-		ret = ret ?: -EOPNOTSUPP;
-		goto err_release_client;
-	}
-	if (identity != MID7021_ETA_ID) {
-		dev_err(&client->dev, "unsupported charger REG03=0x%02x\n", identity);
+	if (identity != MID7021_HCN_ID && identity != MID7021_ETA_ID) {
 		ret = -ENODEV;
 		goto err_release_client;
 	}
+	info->identity = identity;
+	mutex_init(&info->mode_lock);
 	ret = hl7005_parse_dt(info);
 	if (ret < 0)
 		goto err_release_client;
 
-	ret = eta6937_check_safety_register(info->dev);
+	if (identity == MID7021_ETA_ID)
+		ret = eta6937_check_safety_register(info->dev);
+	else if (client->addr != 0x6a || info->cd_gpio != 157)
+		ret = -ENODEV;
 	if (ret)
 		goto err_release_client;
 
@@ -919,7 +1075,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 	if (ret < 0)
 		goto err_release_client;
 
-	ret = eta6937_hw_init(info);
+	ret = identity == MID7021_HCN_ID ? hcn37_hw_init() : eta6937_hw_init(info);
 	if (ret < 0) {
 		dev_err(&client->dev,
 			"ETA6937 hardware initialization failed: %d\n",
@@ -949,6 +1105,11 @@ static int hl7005_driver_probe(struct i2c_client *client,
 		goto err_disable;
 	}
 
+	ret = mid7021_register_vbus(info);
+	if (ret && ret != -ENODEV) {
+		charger_device_unregister(info->chg_dev);
+		goto err_disable;
+	}
 	i2c_set_clientdata(client, info);
 	mutex_lock(&hl7005_probe_lock);
 	g_info = info;
@@ -979,7 +1140,11 @@ static int hl7005_driver_remove(struct i2c_client *client)
 	if (!info)
 		return 0;
 
-	/* Hardware disable is asserted before unregistering software state. */
+	mutex_lock(&info->mode_lock);
+	info->stopping = true;
+	eta6937_set_cd(info, 1);
+	mutex_unlock(&info->mode_lock);
+	mid7021_boost(info, false);
 	eta6937_set_cd(info, 1);
 	info->charge_enabled = false;
 	info->polling_enabled = false;
@@ -1002,6 +1167,14 @@ static int hl7005_driver_remove(struct i2c_client *client)
 
 	i2c_set_clientdata(client, NULL);
 	return 0;
+}
+
+static void hl7005_shutdown(struct i2c_client *client)
+{
+	struct hl7005_info *info = i2c_get_clientdata(client);
+
+	if (info && info->boost)
+		mid7021_boost(info, false);
 }
 
 static const struct i2c_device_id hl7005_i2c_id[] = {
@@ -1028,6 +1201,7 @@ static struct i2c_driver hl7005_driver = {
 	},
 	.probe = hl7005_driver_probe,
 	.remove = hl7005_driver_remove,
+	.shutdown = hl7005_shutdown,
 	.id_table = hl7005_i2c_id,
 };
 
