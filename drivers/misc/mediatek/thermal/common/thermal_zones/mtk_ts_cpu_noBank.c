@@ -95,6 +95,9 @@ static DEFINE_SEMAPHORE(sem_mutex);
 static int isTimerCancelled;
 
 #if !defined(CONFIG_MTK_CLKMGR)
+#ifdef CONFIG_MACH_MT6765
+struct clk *therm_auxadc;
+#endif
 struct clk *therm_main;		/* main clock for Thermal */
 #endif
 
@@ -1738,6 +1741,9 @@ static int tscpu_thermal_resume_noirq(struct device *dev)
 static int tscpu_thermal_resume(struct platform_device *dev)
 #endif
 {
+#if defined(CONFIG_MACH_MT6765) && defined(THERMAL_EBABLE_TC_CG)
+	int ret;
+#endif
 #if !defined(CFG_THERM_NO_AUXADC)
 	int temp = 0;
 	int cnt = 0;
@@ -1752,7 +1758,14 @@ static int tscpu_thermal_resume(struct platform_device *dev)
 		aee_rr_rec_thermal_status(TSCPU_RESUME);
 #endif
 #if defined(THERMAL_EBABLE_TC_CG)
+#ifdef CONFIG_MACH_MT6765
+		ret = tscpu_thermal_clock_on();
+
+		if (ret)
+			return ret;
+#else
 		tscpu_thermal_clock_on();
+#endif
 #endif
 #if CFG_THERM_LVTS
 		lvts_tscpu_reset_thermal();
@@ -2689,12 +2702,23 @@ static int tscpu_thermal_probe(struct platform_device *dev)
 		return PTR_ERR(therm_main);
 	}
 	tscpu_dprintk("therm-main Ptr=%p", therm_main);
+#ifdef CONFIG_MACH_MT6765
+	therm_auxadc = devm_clk_get(&dev->dev, "auxadc-main");
+	if (IS_ERR(therm_auxadc))
+		return PTR_ERR(therm_auxadc);
+#endif
 #endif
 
 #if CFG_THERMAL_KERNEL_IGNORE_HOT_SENSOR
 	tscpu_check_cpu_segment();
 #endif
+#ifdef CONFIG_MACH_MT6765
+	err = tscpu_thermal_clock_on();
+	if (err)
+		return err;
+#else
 	tscpu_thermal_clock_on();
+#endif
 
 	/* let mtk_tc.c to use pdev pointer to access DT */
 	tscpu_pdev = dev;

@@ -331,6 +331,7 @@ extern int tscpu_cur_fp_factor;
 #endif
 
 #if !defined(CONFIG_MTK_CLKMGR)
+extern struct clk *therm_auxadc;
 extern struct clk *therm_main;           /* main clock for Thermal*/
 #endif
 

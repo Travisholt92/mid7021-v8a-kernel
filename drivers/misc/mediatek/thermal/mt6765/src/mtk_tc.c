@@ -276,7 +276,10 @@ int tscpu_thermal_clock_on(void)
 	tscpu_dprintk("%s CCF\n", __func__);
 	ret = clk_prepare_enable(therm_main);
 	if (ret)
-		tscpu_printk("Cannot enable thermal clock.\n");
+		return ret;
+	ret = clk_prepare_enable(therm_auxadc);
+	if (ret)
+		clk_disable_unprepare(therm_main);
 #endif
 	return ret;
 }
@@ -293,6 +296,8 @@ int tscpu_thermal_clock_off(void)
 	/*Use CCF instead*/
 	tscpu_dprintk("%s CCF\n", __func__);
 	clk_disable_unprepare(therm_main);
+	clk_disable_unprepare(therm_auxadc);
+	ret = 0;
 #endif
 	return ret;
 }
