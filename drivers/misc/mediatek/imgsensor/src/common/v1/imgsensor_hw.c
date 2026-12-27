@@ -9,6 +9,7 @@
 #include <linux/delay.h>
 #include <linux/string.h>
 #include <linux/ktime.h>
+#include <linux/math64.h>
 
 #include "kd_camera_typedef.h"
 #include "kd_camera_feature.h"
@@ -152,7 +153,7 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 				pr_err("C2599DIAG POWER_SET_BEGIN pin=%d state=%d delay_ms=%d elapsed_us=%llu t_ns=%llu\n",
 					ppwr_info->pin, ppwr_info->pin_state_on,
 					ppwr_info->pin_on_delay,
-					(ktime_get_ns() - diag_start_ns) / 1000,
+					div_u64(ktime_get_ns() - diag_start_ns, 1000),
 					ktime_get_ns());
 
 			if (pdev->set != NULL)
@@ -165,13 +166,13 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 			if (c2599_diag)
 				pr_err("C2599DIAG POWER_SET_DONE pin=%d elapsed_us=%llu t_ns=%llu\n",
 					ppwr_info->pin,
-					(ktime_get_ns() - diag_start_ns) / 1000,
+					div_u64(ktime_get_ns() - diag_start_ns, 1000),
 					ktime_get_ns());
 			mdelay(ppwr_info->pin_on_delay);
 			if (c2599_diag)
 				pr_err("C2599DIAG POWER_DELAY_DONE pin=%d elapsed_us=%llu t_ns=%llu\n",
 					ppwr_info->pin,
-					(ktime_get_ns() - diag_start_ns) / 1000,
+					div_u64(ktime_get_ns() - diag_start_ns, 1000),
 					ktime_get_ns());
 		}
 
@@ -205,7 +206,7 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	if (c2599_diag)
 		pr_err("C2599DIAG POWER_END idx=%d status=%d elapsed_us=%llu t_ns=%llu\n",
 			sensor_idx, pwr_status,
-			(ktime_get_ns() - diag_start_ns) / 1000, ktime_get_ns());
+			div_u64(ktime_get_ns() - diag_start_ns, 1000), ktime_get_ns());
 	return IMGSENSOR_RETURN_SUCCESS;
 }
 
