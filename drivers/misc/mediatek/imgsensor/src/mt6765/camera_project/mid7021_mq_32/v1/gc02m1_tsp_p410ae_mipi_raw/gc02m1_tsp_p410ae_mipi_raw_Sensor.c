@@ -55,7 +55,7 @@ static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
 static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_id = MID7021_SENSOR_ID,
-	.checksum_value = 0xf7375923,
+	.checksum_value = 0xffffffff,
 	.pre = {
 		.pclk = 84000000,
 		.linelength = 2192,
@@ -175,7 +175,7 @@ static struct imgsensor_struct imgsensor = {
 /* Sensor output window information */
 static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[5] = {
 	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}, /* Preview */
-	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}, /* capture */
+	{1600, MID7021_SUB ? 1200 : 1250, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}, /* capture */
 	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}, /* video */
 	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}, /* HS video */
 	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0000, 0000, 1600, 1200, 0, 0, 1600, 1200}  /* slim video */
@@ -725,16 +725,10 @@ static kal_uint32 set_test_pattern_mode(kal_bool enable)
 {
 	LOG_INF("enable: %d\n", enable);
 
-	if (enable) {
-		write_cmos_sensor(0xfe, 0x01);
-		write_cmos_sensor(0x8c, 0x11);
-		write_cmos_sensor(0x8d, 0x0c);  //Black
-	} else {
-		write_cmos_sensor(0xfe, 0x01);
-		write_cmos_sensor(0x8c, 0x10);
-		write_cmos_sensor(0x8d, 0x04);  //Defalut
-		write_cmos_sensor(0xfe, 0x00);
-	}
+	write_cmos_sensor(0xfe, 0x01);
+	write_cmos_sensor(0x8c, 0x11);
+	write_cmos_sensor(0x8d, enable ? 0x0c : 0x4c);
+	write_cmos_sensor(0xfe, 0x00);
 	spin_lock(&imgsensor_drv_lock);
 	imgsensor.test_pattern = enable;
 	spin_unlock(&imgsensor_drv_lock);
