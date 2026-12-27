@@ -617,7 +617,7 @@ static signed int mt6631_get_rom_version(void)
 	return (signed int) nRomVersion;
 }
 
-static signed int mt6631_pwrup_clock_on_reg_op(unsigned char *buf, signed int buf_size)
+static noinline signed int mt6631_pwrup_clock_on_reg_op(unsigned char *buf, signed int buf_size)
 {
 	signed int pkt_size = 4;
 	unsigned short de_emphasis;
@@ -635,10 +635,6 @@ static signed int mt6631_pwrup_clock_on_reg_op(unsigned char *buf, signed int bu
 
 	de_emphasis = fm_config.rx_cfg.deemphasis;
 	de_emphasis &= 0x0001;	/* rang 0~1 */
-	/* 2,turn on top clock */
-	pkt_size += fm_bop_top_write(0xA10, 0xFFFFFFFF, &buf[pkt_size], buf_size - pkt_size);
-	/* wr top cr a10 ffffffff */
-
 	/* 3,enable MTCMOS */
 	pkt_size += fm_bop_top_write(0x60, 0x00000030, &buf[pkt_size], buf_size - pkt_size);
 	/* wr top 60 30 */
@@ -1092,6 +1088,18 @@ static signed int mt6631_PowerUp(unsigned short *chip_id, unsigned short *device
 		return ret;
 	}
 
+	/* Enable the top clock and identify the die before MTCMOS. */
+	ret = fm_top_reg_write(0x0a10, 0xffffffff);
+	if (ret)
+		return ret;
+	ret = fm_top_reg_read(0x24, &host_reg);
+	if (ret)
+		return ret;
+	tmp_reg = host_reg >> 16;
+	if (tmp_reg != 0x6631)
+		return -FM_EFW;
+	*chip_id = tmp_reg;
+
 	if (FM_LOCK(cmd_buf_lock))
 		return -FM_ELOCK;
 
@@ -1106,8 +1114,9 @@ static signed int mt6631_PowerUp(unsigned short *chip_id, unsigned short *device
 
 	/* Wholechip FM Power Up: step 2, read HW version */
 	mt6631_show_reg();
-	fm_reg_read(0x62, &tmp_reg);
-	/* chip_id = tmp_reg; */
+	ret = fm_reg_read(0x62, &tmp_reg);
+	if (ret)
+		return ret;
 	if (tmp_reg == 0x6631)
 		*chip_id = 0x6631;
 	*device_id = tmp_reg;
@@ -1258,6 +1267,66 @@ static void mt6631_bt_write(unsigned int addr, unsigned int val)
 }
 #endif
 
+static noinline signed int mt6631_set_freq_fine_tune_reg_op(unsigned char *buf,
+						  signed int buf_size)
+{
+	signed int pkt_size = 4;
+
+	if (!buf || buf_size < TX_BUF_SIZE)
+		return -FM_EPARA;
+
+	pkt_size += fm_bop_modify(0x33, 0xfdff, 0, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x60, 0x0007, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x40, 0x01af, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x03, 0xfaf5, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x01, 0xeee8, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x3f, 0x3221, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_udelay(1000, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_rd_until(0x3f, 0x001f, 0x0001, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x3f, 0x0220, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x40, 0x0100, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x01, 0xaee8, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x30, 0x0000, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x36, 0x017a, &buf[pkt_size], buf_size - pkt_size);
+	pkt_size += fm_bop_write(0x60, 0x000f, &buf[pkt_size], buf_size - pkt_size);
+	return pkt_size - 4;
+}
+
+static int mt6631_set_freq_fine_tune(unsigned short freq)
+{
+	int size, ret;
+
+	fm_set_bits(0x60, 0x0007, 0xfff0);
+	fm_delayus(5);
+	if (freq >= 750) {
+		fm_reg_write(0x37, 0xf68c);
+		fm_reg_write(0x38, 0x0b53);
+		fm_set_bits(0x30, 0x1400, 0xc0ff);
+	} else {
+		fm_reg_write(0x37, 0x0675);
+		fm_reg_write(0x38, 0x0f54);
+		fm_set_bits(0x30, 0x1c00, 0xc0ff);
+	}
+	fm_set_bits(0x30, 0x4000, 0xbfff);
+	fm_reg_write(0x40, 0x010f);
+	fm_delayus(5);
+	fm_reg_write(0x36, 0x037a);
+	fm_reg_write(0x32, 0x8000);
+	fm_delayus(200);
+	fm_set_bits(0x3d, 0x0004, 0xfffb);
+	fm_reg_write(0x32, 0);
+
+	if (FM_LOCK(cmd_buf_lock))
+		return -FM_ELOCK;
+	size = mt6631_set_freq_fine_tune_reg_op(cmd_buf, TX_BUF_SIZE);
+	if (size > 0)
+		size = fm_op_seq_combine_cmd(cmd_buf, FM_ENABLE_OPCODE, size);
+	ret = size > 0 ? fm_cmd_tx(cmd_buf, size, FLAG_EN, SW_RETRY_CNT,
+				   EN_TIMEOUT, NULL) : -FM_EPARA;
+	FM_UNLOCK(cmd_buf_lock);
+	return ret;
+}
+
 static bool mt6631_SetFreq(unsigned short freq)
 {
 	signed int ret = 0;
@@ -1284,6 +1353,11 @@ static bool mt6631_SetFreq(unsigned short freq)
 
 	WCN_DBG(FM_INF | MAIN, "GPS %d\n", ret);
 #endif
+
+	/* Stock continues with the normal channel sequence on tune failure. */
+	ret = mt6631_set_freq_fine_tune(freq);
+	if (ret)
+		WCN_DBG(FM_ERR | CHIP, "FM fine tuning failed (%d)\n", ret);
 
 	/* A0. Host contrl RF register */
 	ret = fm_set_bits(0x60, 0x0007, 0xFFF0);  /* Set 0x60 [D3:D0] = 0x07*/
