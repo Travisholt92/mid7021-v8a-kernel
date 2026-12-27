@@ -92,6 +92,18 @@ static struct device *wmtwifi_dev;
 
 static struct semaphore wr_mtx;
 
+int32_t update_wr_mtx_down_up_status(uint8_t release, uint8_t wait)
+{
+	if (release == 1)
+		up(&wr_mtx);
+	else if (!release && !wait)
+		return down_trylock(&wr_mtx);
+	else if (!release && wait == 1)
+		down(&wr_mtx);
+	return 0;
+}
+EXPORT_SYMBOL(update_wr_mtx_down_up_status);
+
 #define WLAN_IFACE_NAME "wlan0"
 
 enum {

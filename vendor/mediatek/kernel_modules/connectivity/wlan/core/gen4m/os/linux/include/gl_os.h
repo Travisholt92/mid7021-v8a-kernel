@@ -296,6 +296,10 @@ extern uint8_t g_aucNvram_OnlyPreCal[];
 
 #ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
 typedef void (*wifi_fwlog_event_func_cb)(int, int);
+typedef void (*wifi_fwlog_get_fw_ver_func_cb)(uint8_t *, uint32_t *, uint32_t);
+extern void wifi_fwlog_get_fw_ver_register(wifi_fwlog_get_fw_ver_func_cb func);
+void wlanReadRamCodeReleaseManifest(unsigned char *buf, unsigned int *length,
+				    unsigned int capacity);
 /* adaptor ko */
 extern int  wifi_fwlog_onoff_status(void);
 extern void wifi_fwlog_event_func_register(wifi_fwlog_event_func_cb pfFwlog);

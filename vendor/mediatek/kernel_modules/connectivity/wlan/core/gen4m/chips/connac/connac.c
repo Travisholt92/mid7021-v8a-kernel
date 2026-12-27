@@ -132,6 +132,92 @@ struct PCIE_CHIP_CR_MAPPING connac_bus2chip_cr_mapping[] = {
 };
 #endif /* _HIF_PCIE || _HIF_AXI */
 
+#ifdef CONFIG_MTK_CONNSYS_DEDICATED_LOG_PATH
+#include <linux/firmware.h>
+#include <linux/of_platform.h>
+
+/* The version ioctl is available before an ADAPTER has been created. */
+static unsigned int connacReadManifest(const struct firmware *fw,
+				      unsigned char *buf, unsigned int capacity)
+{
+	struct TAILER_COMMON_FORMAT_T tail;
+	struct TAILER_REGION_FORMAT_T reg;
+	struct HEADER_RELEASE_INFO header;
+	size_t end = fw->size, pos = 0, bytes;
+	unsigned int i, length = 0;
+	bool primary = false;
+
+	if (end < sizeof(tail))
+		return 0;
+	end -= sizeof(tail);
+	memcpy(&tail, fw->data + end, sizeof(tail));
+	bytes = tail.ucRegionNum * sizeof(reg);
+	if (!tail.ucFormatFlag || tail.ucRegionNum > MAX_FWDL_SECTION_NUM ||
+	    bytes > end)
+		return 0;
+	end -= bytes;
+	for (i = 0; i < tail.ucRegionNum; i++) {
+		memcpy(&reg, fw->data + end + i * sizeof(reg), sizeof(reg));
+		if (reg.u4Len > end - pos)
+			return 0;
+		pos += reg.u4Len;
+	}
+	if (end - pos < RELEASE_INFO_SEPARATOR_LEN + sizeof(header))
+		return 0;
+	pos += RELEASE_INFO_SEPARATOR_LEN;
+	memcpy(&header, fw->data + pos, sizeof(header));
+	pos += sizeof(header);
+	if (header.u2Len > end - pos)
+		return 0;
+	end = pos + header.u2Len;
+	while (pos < end) {
+		if (end - pos < sizeof(header))
+			return 0;
+		memcpy(&header, fw->data + pos, sizeof(header));
+		pos += sizeof(header);
+		bytes = header.u2Len + header.ucPaddingLen;
+		if (bytes > end - pos)
+			return 0;
+		if (header.ucTag == 1 || (header.ucTag == 2 && !primary)) {
+			primary = header.ucTag == 1;
+			length = strnlen(fw->data + pos,
+					 min_t(size_t, capacity, header.u2Len));
+			memcpy(buf, fw->data + pos, length);
+		}
+		pos += bytes;
+	}
+	return length;
+}
+
+void wlanReadRamCodeReleaseManifest(unsigned char *buf, unsigned int *length,
+				    unsigned int capacity)
+{
+	struct device_node *node;
+	struct platform_device *pdev;
+	const struct firmware *fw;
+	uint8_t flavor[2] = {};
+	char name[CFG_FW_NAME_MAX_LEN];
+
+	*length = 0;
+	node = of_find_compatible_node(NULL, NULL, "mediatek,wifi");
+	if (!node)
+		return;
+	pdev = of_find_device_by_node(node);
+	of_node_put(node);
+	if (!pdev)
+		return;
+	/* Stock asks for the first SoC1.0 E1 candidate even with Wi-Fi off. */
+	kalGetFwFlavor(NULL, flavor);
+	snprintf(name, sizeof(name), "%s_%u%s_1.bin", apucConnacFwName[0],
+		 CFG_WIFI_IP_SET, flavor);
+	if (!request_firmware(&fw, name, &pdev->dev)) {
+		*length = connacReadManifest(fw, buf, capacity);
+		release_firmware(fw);
+	}
+	put_device(&pdev->dev);
+}
+#endif
+
 void connacConstructFirmwarePrio(struct GLUE_INFO *prGlueInfo,
 	uint8_t **apucNameTable, uint8_t **apucName,
 	uint8_t *pucNameIdx, uint8_t ucMaxNameIdx)

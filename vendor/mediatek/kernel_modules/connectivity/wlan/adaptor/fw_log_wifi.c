@@ -78,6 +78,7 @@ int gFwLogOnOffStatus;	/* 0: default, 1: success, -1: fail */
 
 
 #define WIFI_FW_LOG_IOC_MAGIC        (0xfc)
+#define WIFI_FW_LOG_IOCTL_GET_VERSION _IOR(WIFI_FW_LOG_IOC_MAGIC, 2, int)
 #define WIFI_FW_LOG_IOCTL_ON_OFF     _IOW(WIFI_FW_LOG_IOC_MAGIC, 0, int)
 #define WIFI_FW_LOG_IOCTL_SET_LEVEL  _IOW(WIFI_FW_LOG_IOC_MAGIC, 1, int)
 
@@ -97,7 +98,26 @@ typedef int (*wifi_fwlog_chkbushang_func_cb)(void *, uint8_t);
 wifi_fwlog_chkbushang_func_cb gpfn_check_bus_hang;
 #endif
 
-static struct semaphore ioctl_mtx;
+static DEFINE_SEMAPHORE(ioctl_mtx);
+typedef void (*wifi_fwlog_get_fw_ver_func_cb)(uint8_t *, uint32_t *, uint32_t);
+static wifi_fwlog_get_fw_ver_func_cb pfFwGetFwVerCB;
+static unsigned char ver_name[256];
+static unsigned int ver_length;
+
+void wifi_fwlog_get_fw_ver_register(wifi_fwlog_get_fw_ver_func_cb func)
+{
+	/* Serialize unregister with the ioctl's synchronous work. */
+	down(&ioctl_mtx);
+	pfFwGetFwVerCB = func;
+	up(&ioctl_mtx);
+}
+EXPORT_SYMBOL(wifi_fwlog_get_fw_ver_register);
+
+static void mtk_get_fw_version_workQ(struct work_struct *work)
+{
+	pfFwGetFwVerCB(ver_name, &ver_length, sizeof(ver_name));
+}
+static DECLARE_WORK(version_work, mtk_get_fw_version_workQ);
 
 #if (CFG_ANDORID_CONNINFRA_SUPPORT == 1)
 #if (CFG_ANDORID_CONNINFRA_COREDUMP_SUPPORT == 1)
@@ -112,7 +132,9 @@ struct coredump_event_cb g_wifi_coredump_cb = {
 void wifi_fwlog_event_func_register(wifi_fwlog_event_func_cb func)
 {
 	WIFI_INFO_FUNC("wifi_fwlog_event_func_register %p\n", func);
+	down(&ioctl_mtx);
 	pfFwEventFuncCB = func;
+	up(&ioctl_mtx);
 }
 EXPORT_SYMBOL(wifi_fwlog_event_func_register);
 
@@ -166,7 +188,8 @@ static long fw_log_wifi_unlocked_ioctl(struct file *filp, unsigned int cmd, unsi
 	int32_t wait_cnt = 0;
 
 	while (wait_cnt < 2000) {
-		if (pfFwEventFuncCB)
+		if (cmd == WIFI_FW_LOG_IOCTL_GET_VERSION ?
+		    !!READ_ONCE(pfFwGetFwVerCB) : !!READ_ONCE(pfFwEventFuncCB))
 			break;
 		if (wait_cnt % 20 == 0)
 			WIFI_ERR_FUNC("Wi-Fi driver is not ready for 2s\n");
@@ -176,6 +199,20 @@ static long fw_log_wifi_unlocked_ioctl(struct file *filp, unsigned int cmd, unsi
 
 	down(&ioctl_mtx);
 	switch (cmd) {
+	case WIFI_FW_LOG_IOCTL_GET_VERSION:
+		if (!pfFwGetFwVerCB) {
+			ret = -ENODEV;
+			break;
+		}
+		ver_length = 0;
+		memset(ver_name, 0, sizeof(ver_name));
+		schedule_work(&version_work);
+		flush_work(&version_work);
+		if (ver_length > sizeof(ver_name))
+			ret = -EOVERFLOW;
+		else if (copy_to_user((void __user *)arg, ver_name, ver_length))
+			ret = -EFAULT;
+		break;
 	case WIFI_FW_LOG_IOCTL_ON_OFF:{
 		unsigned int log_on_off = (unsigned int) arg;
 
@@ -286,7 +323,7 @@ static long fw_log_wifi_compat_ioctl(struct file *filp, unsigned int cmd, unsign
 	if (!filp->f_op || !filp->f_op->unlocked_ioctl)
 		return -ENOTTY;
 
-	fw_log_wifi_unlocked_ioctl(filp, cmd, arg);
+	ret = fw_log_wifi_unlocked_ioctl(filp, cmd, arg);
 
 	return ret;
 }
@@ -361,8 +398,6 @@ int fw_log_wifi_init(void)
 	init_waitqueue_head(&wq);
 	connsys_log_init(CONNLOG_TYPE_WIFI);
 	connsys_log_register_event_cb(CONNLOG_TYPE_WIFI, fw_log_wifi_event_cb);
-	sema_init(&ioctl_mtx, 1);
-	pfFwEventFuncCB = NULL;
 	gLastFWLogOnOff = 0;
 	gFwLogOnOffStatus = 0;
 #if (CFG_ANDORID_CONNINFRA_COREDUMP_SUPPORT == 1)
