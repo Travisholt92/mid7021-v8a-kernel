@@ -254,7 +254,14 @@ VOID mtk_wcn_dump_util_init(UINT32 chipid)
 	int i;
 	UINT8 *addr = NULL;
 
-	init_dump_util_variable(chipid);
+	P_WMT_CONSYS_IC_OPS ops = mtk_wcn_get_consys_ic_ops();
+
+	if (ops && ops->mapped_reg_table_sz && ops->mapped_reg_table) {
+		g_mapped_reg_table_sz = *ops->mapped_reg_table_sz;
+		g_mapped_reg_table = ops->mapped_reg_table;
+	} else {
+		init_dump_util_variable(chipid);
+	}
 
 	for (i = 0; i < g_mapped_reg_table_sz; i++) {
 		reg_addr = &g_mapped_reg_table[i];

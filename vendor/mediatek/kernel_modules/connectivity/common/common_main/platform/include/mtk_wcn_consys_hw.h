@@ -438,6 +438,8 @@ typedef struct _WMT_CONSYS_IC_OPS_ {
 #ifdef CONSYS_WMT_REG_SUSPEND_CB_ENABLE
 	CONSYS_IC_HW_OSC_EN_CTRL consys_ic_hw_osc_en_ctrl;
 #endif
+	int *mapped_reg_table_sz;
+	struct reg_map_addr *mapped_reg_table;
 } WMT_CONSYS_IC_OPS, *P_WMT_CONSYS_IC_OPS;
 /*******************************************************************************
 *                            P U B L I C   D A T A

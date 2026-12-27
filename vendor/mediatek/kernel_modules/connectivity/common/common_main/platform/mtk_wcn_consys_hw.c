@@ -36,6 +36,7 @@
 *                    E X T E R N A L   R E F E R E N C E S
 ********************************************************************************
 */
+#include <linux/suspend.h>
 #include "osal_typedef.h"
 #include "mtk_wcn_consys_hw.h"
 #include "wmt_ic.h"
@@ -73,8 +74,6 @@
 */
 static INT32 mtk_wmt_probe(struct platform_device *pdev);
 static INT32 mtk_wmt_remove(struct platform_device *pdev);
-static INT32 mtk_wmt_suspend(struct device *dev);
-static INT32 mtk_wmt_resume(struct device *dev);
 
 /*******************************************************************************
 *                            P U B L I C   D A T A
@@ -145,10 +144,7 @@ const struct of_device_id apwmt_of_ids[] = {
 struct CONSYS_BASE_ADDRESS conn_reg;
 #endif
 
-static const struct dev_pm_ops wmt_drv_pm_ops = {
-	.suspend_noirq = mtk_wmt_suspend,
-	.resume_noirq = mtk_wmt_resume,
-};
+static DEFINE_MUTEX(consys_pm_lock);
 
 static struct platform_driver mtk_wmt_dev_drv = {
 	.probe = mtk_wmt_probe,
@@ -159,7 +155,6 @@ static struct platform_driver mtk_wmt_dev_drv = {
 #ifdef CONFIG_OF
 		   .of_match_table = apwmt_of_ids,
 #endif
-		   .pm = &wmt_drv_pm_ops,
 		   },
 };
 
@@ -440,13 +435,20 @@ static INT32 mtk_wmt_probe(struct platform_device *pdev)
 
 	INIT_WORK(&plt_resume_worker, plat_resume_handler);
 
+	mutex_lock(&consys_pm_lock);
 	atomic_set(&g_probe_called, 1);
+	mutex_unlock(&consys_pm_lock);
 
 	return 0;
 }
 
 static INT32 mtk_wmt_remove(struct platform_device *pdev)
 {
+	mutex_lock(&consys_pm_lock);
+	atomic_set(&g_probe_called, 0);
+	mutex_unlock(&consys_pm_lock);
+	cancel_work_sync(&plt_resume_worker);
+
 	if (wmt_consys_ic_ops->consys_ic_need_store_pdev) {
 		if (wmt_consys_ic_ops->consys_ic_need_store_pdev() == MTK_WCN_BOOL_TRUE)
 			pm_runtime_disable(&pdev->dev);
@@ -465,20 +467,8 @@ static INT32 mtk_wmt_remove(struct platform_device *pdev)
 	osal_unsleepable_lock_deinit(&g_sleep_counter_spinlock);
 	osal_sleepable_lock_deinit(&g_adie_chipid_lock);
 
-	atomic_set(&g_probe_called, 0);
 	return 0;
 }
-
-static INT32 mtk_wmt_suspend(struct device *dev)
-{
-	WMT_PLAT_PR_INFO(" mtk_wmt_suspend !!");
-
-	mtk_wcn_consys_sleep_info_clear();
-	connsys_dedicated_log_set_ap_state(0);
-
-	return 0;
-}
-
 
 static void plat_resume_handler(struct work_struct *work)
 {
@@ -524,14 +514,29 @@ static void plat_resume_handler(struct work_struct *work)
 	}
 }
 
-static INT32 mtk_wmt_resume(struct device *dev)
+static int connsys_pm_notifier_callback(struct notifier_block *nb,
+					unsigned long event, void *unused)
 {
-	WMT_PLAT_PR_INFO(" mtk_wmt_resume !!");
-	schedule_work(&plt_resume_worker);
-	connsys_dedicated_log_set_ap_state(1);
-
-	return 0;
+	mutex_lock(&consys_pm_lock);
+	if (atomic_read(&g_probe_called)) {
+		switch (event) {
+		case PM_SUSPEND_PREPARE:
+			mtk_wcn_consys_sleep_info_clear();
+			connsys_dedicated_log_set_ap_state(0);
+			break;
+		case PM_POST_SUSPEND:
+			schedule_work(&plt_resume_worker);
+			connsys_dedicated_log_set_ap_state(1);
+			break;
+		}
+	}
+	mutex_unlock(&consys_pm_lock);
+	return NOTIFY_OK;
 }
+
+static struct notifier_block consys_pm_notifier = {
+	.notifier_call = connsys_pm_notifier_callback,
+};
 
 INT32 mtk_wcn_consys_sleep_info_read_all_ctrl(P_CONSYS_STATE state)
 {
@@ -999,6 +1004,14 @@ INT32 mtk_wcn_consys_hw_init(VOID)
 		}
 	}
 
+	if (iRet)
+		return iRet;
+	iRet = register_pm_notifier(&consys_pm_notifier);
+	if (iRet) {
+		platform_driver_unregister(&mtk_wmt_dev_drv);
+		return iRet;
+	}
+
 #if WMT_DBG_SUPPORT
 	mtk_wcn_dump_util_init(mtk_wcn_consys_soc_chipid());
 #endif
@@ -1008,6 +1021,9 @@ INT32 mtk_wcn_consys_hw_init(VOID)
 
 INT32 mtk_wcn_consys_hw_deinit(VOID)
 {
+	unregister_pm_notifier(&consys_pm_notifier);
+	if (atomic_read(&g_probe_called))
+		cancel_work_sync(&plt_resume_worker);
 
 	if (pEmibaseaddr) {
 		if (wmt_consys_ic_ops->consys_ic_emi_coredump_remapping)
