@@ -15,7 +15,6 @@
 #include "../../../../../tinno/common_features/dev_info/dev_info.h"
 
 #define ALSPSHUB_DEV_NAME     "alsps_hub_pl"
-#define MAX_CALI_VALUE (10000)
 struct alspshub_ipi_data {
 	struct work_struct init_done_work;
 	atomic_t first_ready_after_boot;
@@ -563,9 +562,8 @@ static int pshub_factory_set_threshold(int32_t threshold[2])
 	}
 
 	spin_lock(&calibration_lock);
-	/* PEBAAE-6: modified by yujing 807210 */
-	atomic_set(&obj->ps_thd_val_high, threshold[0]);
-	atomic_set(&obj->ps_thd_val_low, threshold[1]);
+	atomic_set(&obj->ps_thd_val_high, threshold[0] + obj->ps_cali);
+	atomic_set(&obj->ps_thd_val_low, threshold[1] + obj->ps_cali);
 	spin_unlock(&calibration_lock);
 #ifdef MTK_OLD_FACTORY_CALIBRATION
 	err = sensor_set_cmd_to_hub(ID_PROXIMITY,
@@ -593,9 +591,8 @@ static int pshub_factory_get_threshold(int32_t threshold[2])
 	struct alspshub_ipi_data *obj = obj_ipi_data;
 
 	spin_lock(&calibration_lock);
-	/* PEBAAE-6: modified by yujing 807210 */
-	threshold[0] = atomic_read(&obj->ps_thd_val_high);
-	threshold[1] = atomic_read(&obj->ps_thd_val_low);
+	threshold[0] = atomic_read(&obj->ps_thd_val_high) - obj->ps_cali;
+	threshold[1] = atomic_read(&obj->ps_thd_val_low) - obj->ps_cali;
 	spin_unlock(&calibration_lock);
 	return 0;
 }
@@ -843,19 +840,14 @@ static int ps_get_data(int *value, int *status)
 
 static int ps_set_cali(uint8_t *data, uint8_t count)
 {
-    int32_t *buf = (int32_t *)data;
-    struct alspshub_ipi_data *obj = obj_ipi_data;
+	int32_t *buf = (int32_t *)data;
+	struct alspshub_ipi_data *obj = obj_ipi_data;
 
-    if(buf[0] >= MAX_CALI_VALUE)
-    {
-         buf[0] = 0;
-         buf[1] = 0;
-    }
-    spin_lock(&calibration_lock);
-    atomic_set(&obj->ps_thd_val_high, buf[0]);
-    atomic_set(&obj->ps_thd_val_low, buf[1]);
-    spin_unlock(&calibration_lock);
-    return sensor_cfg_to_hub(ID_PROXIMITY, data, count);
+	spin_lock(&calibration_lock);
+	atomic_set(&obj->ps_thd_val_high, buf[0]);
+	atomic_set(&obj->ps_thd_val_low, buf[1]);
+	spin_unlock(&calibration_lock);
+	return sensor_cfg_to_hub(ID_PROXIMITY, data, count);
 }
 
 static int scp_ready_event(uint8_t event, void *ptr)
