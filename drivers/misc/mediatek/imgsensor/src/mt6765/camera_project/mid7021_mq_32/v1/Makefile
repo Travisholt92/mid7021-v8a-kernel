@@ -1,0 +1,1 @@
+obj-y += gc02m1_main_cxt_mipi_raw.o gc02m1_main_kyt_mipi_raw.o c2599_main_cxt_mipi_raw.o gc02m1_sub_cxt_mipi_raw.o gc02m1_sub_kyt_mipi_raw.o c2599_sub_cxt_mipi_raw.o imgsensor_sensor_list.o
