@@ -105,13 +105,13 @@ static struct imgsensor_info_struct imgsensor_info = {
 		.mipi_pixel_rate = 72000000,
 		.max_framerate = 300,
 	},
-	.margin = 16,
+	.margin = 8,
 	.min_shutter = 4,
-	.max_frame_length = 0x3fff,
+	.max_frame_length = 0x7fff,
 	.ae_shut_delay_frame = 0,
-	.ae_sensor_gain_delay_frame = 0,
+	.ae_sensor_gain_delay_frame = 1,
 	.ae_ispGain_delay_frame = 2,
-	.frame_time_delay_frame = 2,
+	.frame_time_delay_frame = 1,
 	.ihdr_support = 0,
 	.ihdr_le_firstline = 0,
 	.sensor_mode_num = 5,
@@ -200,7 +200,6 @@ static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
 static void set_shutter(kal_uint16 shutter)
 {
 	unsigned long flags;
-	kal_uint16 realtime_fps = 0;
 
 	spin_lock_irqsave(&imgsensor_drv_lock, flags);
 	imgsensor.shutter = shutter;
@@ -218,17 +217,7 @@ static void set_shutter(kal_uint16 shutter)
 	shutter = (shutter > (imgsensor_info.max_frame_length - imgsensor_info.margin)) ?
 		(imgsensor_info.max_frame_length - imgsensor_info.margin) : shutter;
 
-	realtime_fps = imgsensor.pclk / imgsensor.line_length * 10 / imgsensor.frame_length;
-	if (imgsensor.autoflicker_en) {
-		if (realtime_fps >= 297 && realtime_fps <= 305)
-			set_max_framerate(296, 0);
-		else if (realtime_fps >= 147 && realtime_fps <= 150)
-			set_max_framerate(146, 0);
-		else
-			set_max_framerate(realtime_fps, 0);
-	} else
-		set_max_framerate(realtime_fps, 0);
-
+	set_dummy();
 	write_cmos_sensor(0x0202, (shutter >> 8) & 0xff);
 	write_cmos_sensor(0x0203, shutter & 0xff);
 	LOG_INF("shutter = %d, framelength = %d\n", shutter, imgsensor.frame_length);
@@ -238,6 +227,7 @@ static void set_shutter_frame_length(kal_uint16 shutter, kal_uint16 frame_length
 {
 	unsigned long flags;
 	kal_int32 dummy_line = 0;
+	u32 fps;
 
 	spin_lock_irqsave(&imgsensor_drv_lock, flags);
 	imgsensor.shutter = shutter;
@@ -254,35 +244,96 @@ static void set_shutter_frame_length(kal_uint16 shutter, kal_uint16 frame_length
 	shutter = (shutter < imgsensor_info.min_shutter) ? imgsensor_info.min_shutter : shutter;
 	shutter = (shutter > (imgsensor_info.max_frame_length - imgsensor_info.margin)) ?
 		(imgsensor_info.max_frame_length - imgsensor_info.margin) : shutter;
-	set_dummy();
+	fps = imgsensor.pclk / imgsensor.line_length * 10 / imgsensor.frame_length;
+	if (imgsensor.autoflicker_en && fps >= 297 && fps <= 305)
+		set_max_framerate(296, 0);
+	else if (imgsensor.autoflicker_en && fps >= 147 && fps <= 150)
+		set_max_framerate(146, 0);
+	else
+		set_dummy();
 	write_cmos_sensor(0x0202, (shutter >> 8) & 0xff);
 	write_cmos_sensor(0x0203, shutter & 0xff);
 }
 
-/*
- * Gain: the v7a driver writes a 3-register gain (0xe01a/0xe01d/0xe020) that is
- * calibration-dependent; only one operating point was captured. For first bring-up
- * we program the captured analog-gain registers proportionally. TODO: refine the
- * gain curve once the camera streams and AE can be observed.
- */
+/* Stock gain breakpoints, in units of 1/64. */
+struct c2599_gain {
+	u16 gain;
+	u8 e01a, e01d, e020;
+};
+
+static const struct c2599_gain gain_table[] = {
+	{ 64, 0x50, 0x4c, 0x9f},
+	{ 68, 0x51, 0x4c, 0x9f},
+	{ 72, 0x52, 0x4c, 0x9f},
+	{ 76, 0x53, 0x4c, 0x9f},
+	{ 80, 0x54, 0x4c, 0x9f},
+	{ 84, 0x55, 0x4c, 0x9f},
+	{ 88, 0x56, 0x4c, 0x9f},
+	{ 92, 0x57, 0x4c, 0x9f},
+	{ 96, 0x58, 0x4c, 0xaf},
+	{100, 0x59, 0x4c, 0xaf},
+	{104, 0x5a, 0x4c, 0xaf},
+	{108, 0x5b, 0x4e, 0xaf},
+	{112, 0x5c, 0x4d, 0xaf},
+	{116, 0x5d, 0x4d, 0xaf},
+	{120, 0x5e, 0x4d, 0xaf},
+	{124, 0x5f, 0x4c, 0xaf},
+	{128, 0x60, 0x4e, 0xaf},
+	{136, 0x62, 0x4e, 0xaf},
+	{144, 0x64, 0x4e, 0xaf},
+	{152, 0x66, 0x4e, 0xaf},
+	{160, 0x68, 0x3e, 0xaf},
+	{168, 0x6a, 0x3e, 0xaf},
+	{176, 0x6c, 0x3e, 0xaf},
+	{184, 0x6e, 0x3e, 0xaf},
+	{192, 0x70, 0x3e, 0xaf},
+	{200, 0x72, 0x3e, 0xaf},
+	{208, 0x74, 0x3d, 0xaf},
+	{216, 0x76, 0x3d, 0xaf},
+	{224, 0x78, 0x3d, 0xbf},
+	{232, 0x7a, 0x2d, 0xbf},
+	{240, 0x7c, 0x2c, 0xb0},
+	{248, 0x7e, 0x2d, 0xb0},
+	{256, 0x20, 0x4d, 0xb0},
+	{272, 0x22, 0x4d, 0xb0},
+	{288, 0x24, 0x4d, 0xb0},
+	{304, 0x26, 0x4d, 0xb0},
+	{320, 0x28, 0x3c, 0xb0},
+	{336, 0x2a, 0x3d, 0xb0},
+	{352, 0x2c, 0x3c, 0xb0},
+	{368, 0x2e, 0x3d, 0xb0},
+	{384, 0x30, 0x3d, 0xb0},
+	{400, 0x32, 0x3d, 0xb0},
+	{416, 0x34, 0x3e, 0xb0},
+	{432, 0x36, 0x3e, 0xb0},
+	{448, 0x38, 0x3e, 0xb0},
+	{464, 0x3a, 0x3e, 0xb0},
+	{480, 0x3c, 0x3d, 0xb0},
+	{496, 0x3e, 0x3d, 0xb0},
+	{512, 0x3f, 0x3f, 0xb0},
+};
+
+/* Resume before the first SET_GAIN uses different defaults from 1x. */
+static const struct c2599_gain initial_gain = {64, 0x50, 0x44, 0x9f};
+static const struct c2599_gain *last_gain = &initial_gain;
+
+static void apply_gain(const struct c2599_gain *g)
+{
+	write_cmos_sensor(0xe01a, g->e01a);
+	write_cmos_sensor(0xe01d, g->e01d);
+	write_cmos_sensor(0xe020, g->e020);
+	write_cmos_sensor(0x340f, 0x13);
+}
+
 static kal_uint16 set_gain(kal_uint16 gain)
 {
-	kal_uint16 reg_gain = gain;
+	unsigned int i = ARRAY_SIZE(gain_table) - 1;
 
-	/* gain comes in as 1x=0x40 base; clamp to a sane range */
-	if (reg_gain < 0x40)
-		reg_gain = 0x40;
-	if (reg_gain > 0x200)
-		reg_gain = 0x200;
-
-	/* Captured defaults at ~1x: 0xe01a=0x3f, 0xe01d=0x3f, 0xe020=0xb0.
-	 * Keep them static for the first pass (fixed analog gain).
-	 */
-	write_cmos_sensor(0xe01a, 0x3f);
-	write_cmos_sensor(0xe01d, 0x3f);
-	write_cmos_sensor(0xe020, 0xb0);
-	LOG_INF("gain = %d, reg_gain = 0x%x (fixed first-pass)\n", gain, reg_gain);
-	return reg_gain;
+	while (i && gain_table[i].gain > gain)
+		i--;
+	WRITE_ONCE(last_gain, &gain_table[i]);
+	apply_gain(&gain_table[i]);
+	return gain_table[i].gain;
 }
 
 static void ihdr_write_shutter_gain(kal_uint16 le, kal_uint16 se, kal_uint16 gain)
@@ -298,10 +349,9 @@ static void streaming_control(kal_bool enable)
 {
 	write_cmos_sensor(0x0100, enable ? 1 : 0);
 	if (enable) {
-		write_cmos_sensor(0xe01a, 0x50);
-		write_cmos_sensor(0xe01d, 0x44);
-		write_cmos_sensor(0xe020, 0x9f);
-		write_cmos_sensor(0x340f, 0x13);
+		mdelay(10);
+		apply_gain(READ_ONCE(last_gain));
+		mdelay(2);
 	}
 }
 
