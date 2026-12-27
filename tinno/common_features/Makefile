@@ -20,3 +20,9 @@ obj-y += tpd_control.o \
 
 obj-$(CONFIG_TOUCHSCREEN_MTK_HYN_CST226SE) += cst226se_core.o
 CFLAGS_cst226se_core.o += -I$(srctree)/drivers/input/touchscreen/mediatek/ -I$(srctree)/drivers/misc/mediatek/include/mt-plat/
+
+# Probe the alternative only after CST226SE has declined the shared pins.
+ifeq ($(CONFIG_ARCH_MTK_PROJECT),"mid7021_mq_32")
+obj-y += mid7021-gsl.o gsl-point.o
+CFLAGS_mid7021-gsl.o += $(CFLAGS_cst226se_core.o)
+endif
