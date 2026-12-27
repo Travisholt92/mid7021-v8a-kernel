@@ -3,12 +3,14 @@
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include "inc/tcpci.h"
+#include "inc/mid7021-port.h"
 
 struct bct {
 	struct i2c_client *c;
 	struct tcpc_device *port;
 	struct notifier_block nb;
 	struct delayed_work work;
+	struct delayed_work jack;
 	bool dio;
 	bool audio;
 	bool valid;
@@ -100,19 +102,40 @@ static void bct_work(struct work_struct *work)
 	bool audio = READ_ONCE(b->port->typec_attach_new) == TYPEC_ATTACHED_AUDIO;
 	int ret;
 
-	if (READ_ONCE(b->suspended) || (b->valid && b->audio == audio))
+	if (READ_ONCE(b->suspended))
 		return;
+	cancel_delayed_work_sync(&b->jack);
+	if (b->valid && b->audio == audio) {
+		if (audio)
+			mod_delayed_work(system_wq, &b->jack, 1);
+		return;
+	}
 	ret = bct_route(b, audio);
 	b->valid = !ret;
 	if (ret) {
 		dev_warn_ratelimited(&b->c->dev, "switch failed: %d\n", ret);
-		if (audio)
+		if (audio) {
+			typec_headphone_irq_handler(false);
 			bct_route(b, false);
-		else
-			schedule_delayed_work(&b->work, msecs_to_jiffies(500));
+		}
+		schedule_delayed_work(&b->work, msecs_to_jiffies(500));
 	} else {
 		b->audio = audio;
+		if (audio)
+			mod_delayed_work(system_wq, &b->jack, 1);
 	}
+}
+
+static void bct_jack(struct work_struct *work)
+{
+	struct bct *b = container_of(to_delayed_work(work), struct bct, jack);
+
+	/* Serialize the final check with wusb_detach, including rapid replug. */
+	tcpci_lock_typec(b->port);
+	if (!READ_ONCE(b->suspended) &&
+	    b->port->typec_attach_new == TYPEC_ATTACHED_AUDIO)
+		typec_headphone_irq_handler(true);
+	tcpci_unlock_typec(b->port);
 }
 
 static int bct_notify(struct notifier_block *nb, unsigned long event, void *arg)
@@ -141,6 +164,7 @@ static int bct_probe(struct i2c_client *c, const struct i2c_device_id *id)
 		return -EPROBE_DEFER;
 	i2c_set_clientdata(c, b);
 	INIT_DELAYED_WORK(&b->work, bct_work);
+	INIT_DELAYED_WORK(&b->jack, bct_jack);
 	b->nb.notifier_call = bct_notify;
 	ret = bct_init(b);
 	if (!ret)
@@ -159,6 +183,7 @@ static int bct_suspend(struct device *dev)
 
 	WRITE_ONCE(b->suspended, true);
 	cancel_delayed_work_sync(&b->work);
+	cancel_delayed_work_sync(&b->jack);
 	return 0;
 }
 
@@ -178,6 +203,7 @@ static int bct_remove(struct i2c_client *c)
 
 	unregister_tcp_dev_notifier(b->port, &b->nb, TCP_NOTIFY_TYPE_USB);
 	bct_suspend(&c->dev);
+	typec_headphone_irq_handler(false);
 	bct_route(b, false);
 	put_device(&b->port->dev);
 	return 0;

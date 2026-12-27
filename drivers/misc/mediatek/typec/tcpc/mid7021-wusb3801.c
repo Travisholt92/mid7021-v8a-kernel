@@ -90,6 +90,8 @@ static int wusb_detach(struct wusb *w)
 			w->sourcing = false;
 		tcpci_source_vbus(w->port, TCP_VBUS_CTRL_TYPEC, 0, 0);
 	}
+	if (w->port->typec_attach_old == TYPEC_ATTACHED_AUDIO)
+		typec_headphone_irq_handler(false);
 	if (w->port->typec_attach_old != TYPEC_UNATTACHED)
 		wusb_report(w, TYPEC_UNATTACHED, 0);
 	return ret;

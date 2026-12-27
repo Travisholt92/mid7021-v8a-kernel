@@ -1342,12 +1342,56 @@ static void accdet_queue_work(void)
 		pr_notice("Error: %s (%d)\n", __func__, ret);
 }
 
+/* CC notifications can precede the codec's late init. Serialize the
+ * desired state with PMIC EINT0 and keep button IRQs on the normal path.
+ */
+static DEFINE_MUTEX(jack_lock);
+static bool jack_online;
+static bool jack_ready;
+static bool typec_audio;
+
+static void typec_apply_jack(void)
+{
+	unsigned int next = typec_audio ? EINT_PLUG_IN : EINT_PLUG_OUT;
+
+	if (!jack_ready || accdet->cur_eint_state == next ||
+	    accdet->cur_eint_state == EINT_MOISTURE_DETECTED)
+		return;
+	accdet->cur_eint_state = next;
+	if (typec_audio)
+		mod_timer(&micbias_timer, jiffies + MICBIAS_DISABLE_TIMER);
+	queue_work(accdet->eint_workqueue, &accdet->eint_work);
+}
+
+void typec_headphone_irq_handler(bool attached)
+{
+	mutex_lock(&jack_lock);
+	if (typec_audio != attached) {
+		typec_audio = attached;
+		typec_apply_jack();
+	}
+	mutex_unlock(&jack_lock);
+}
+EXPORT_SYMBOL_GPL(typec_headphone_irq_handler);
+
+static void typec_jack_ready(void)
+{
+	jack_ready = jack_online;
+	if (typec_audio)
+		typec_apply_jack();
+}
+
 static int pmic_eint_queue_work(int eintID)
 {
 	int ret = 0;
 
 	if (HAS_CAP(accdet->data->caps, ACCDET_PMIC_EINT0)) {
 		if (eintID == PMIC_EINT0) {
+			/* A routed USB accessory owns insertion until CC detach. */
+			if (typec_audio ||
+			    (accdet->cur_eint_state == EINT_PLUG_OUT &&
+			     accdet->eint_id == M_PLUG_OUT))
+				return 0;
 			if (accdet->cur_eint_state == EINT_PLUG_IN) {
 				accdet_set_debounce(eint_state000,
 						ACCDET_EINT0_DEB_IN_256);
@@ -1556,7 +1600,10 @@ void accdet_irq_handle(void)
 
 static irqreturn_t mtk_accdet_irq_handler_thread(int irq, void *data)
 {
-	accdet_irq_handle();
+	mutex_lock(&jack_lock);
+	if (jack_online)
+		accdet_irq_handle();
+	mutex_unlock(&jack_lock);
 
 	return IRQ_HANDLED;
 }
@@ -1941,22 +1988,21 @@ static inline void accdet_init(void)
 void accdet_late_init(unsigned long data)
 {
 	pr_info("%s()  now init accdet!\n", __func__);
-	if (atomic_cmpxchg(&accdet_first, 1, 0)) {
+	mutex_lock(&jack_lock);
+	if (jack_online && atomic_cmpxchg(&accdet_first, 1, 0)) {
 		del_timer_sync(&accdet_init_timer);
 		accdet_init();
 		accdet_init_debounce();
 		accdet_init_once();
-	} else
-		pr_info("%s inited dts fail\n", __func__);
+		typec_jack_ready();
+	}
+	mutex_unlock(&jack_lock);
 }
 EXPORT_SYMBOL(accdet_late_init);
 
 static void delay_init_work_callback(struct work_struct *work)
 {
-	accdet_init();
-	accdet_init_debounce();
-	accdet_init_once();
-	pr_info("%s() done\n", __func__);
+	accdet_late_init(0);
 }
 
 static void delay_init_timerhandler(struct timer_list *t)
@@ -2229,8 +2275,11 @@ static int accdet_probe(struct platform_device *pdev)
 		pr_notice("%s create_attr fail, ret = %d\n", __func__, ret);
 		goto err_create_workqueue;
 	}
+	mutex_lock(&jack_lock);
+	jack_online = true;
 	atomic_set(&accdet_first, 1);
 	mod_timer(&accdet_init_timer, (jiffies + ACCDET_INIT_WAIT_TIMER));
+	mutex_unlock(&jack_lock);
 
 	pr_info("%s done!\n", __func__);
 	return 0;
@@ -2249,6 +2298,12 @@ err_chrdevregion:
 
 static int accdet_remove(struct platform_device *pdev)
 {
+	mutex_lock(&jack_lock);
+	jack_ready = false;
+	jack_online = false;
+	mutex_unlock(&jack_lock);
+	del_timer_sync(&accdet_init_timer);
+	del_timer_sync(&micbias_timer);
 	destroy_workqueue(accdet->eint_workqueue);
 	destroy_workqueue(accdet->dis_micbias_workqueue);
 	destroy_workqueue(accdet->accdet_workqueue);
