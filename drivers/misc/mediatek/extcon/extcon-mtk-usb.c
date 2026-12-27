@@ -24,6 +24,8 @@
 
 #ifdef CONFIG_TCPC_CLASS
 #include "tcpm.h"
+#include "tcpci.h"
+#include "mid7021-port.h"
 #endif
 
 #ifdef CONFIG_MTK_USB_TYPEC_U3_MUX
@@ -131,6 +133,34 @@ void mt_usb_disconnect()
 EXPORT_SYMBOL(mt_usb_disconnect);
 #endif
 
+/* Only one writer may drive the MUSB switch. PMIC detection remains
+ * independent and provides the SDP/CDP decision for sink attachments.
+ */
+bool mid7021_extcon_active(void)
+{
+	return READ_ONCE(g_extcon) && mid7021_wusb(g_extcon->tcpc_dev);
+}
+
+static void mid7021_port_work(struct work_struct *work)
+{
+	struct mtk_extcon_info *e = container_of(work, struct mtk_extcon_info, port_work);
+	int state = READ_ONCE(e->tcpc_dev->typec_attach_old);
+	int role = DUAL_PROP_DR_NONE;
+	union power_supply_propval val;
+
+	if (state == TYPEC_ATTACHED_SRC) {
+		role = DUAL_PROP_DR_HOST;
+	} else if (state == TYPEC_ATTACHED_SNK &&
+		   !power_supply_get_property(e->usb_psy, POWER_SUPPLY_PROP_ONLINE, &val) &&
+		   val.intval &&
+		   !power_supply_get_property(e->usb_psy, POWER_SUPPLY_PROP_USB_TYPE, &val) &&
+		   (val.intval == POWER_SUPPLY_USB_TYPE_SDP ||
+		    val.intval == POWER_SUPPLY_USB_TYPE_CDP)) {
+		role = DUAL_PROP_DR_DEVICE;
+	}
+	mtk_usb_extcon_set_role(e, role);
+}
+
 static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 				unsigned long event, void *data)
 {
@@ -144,6 +174,11 @@ static int mtk_usb_extcon_psy_notifier(struct notifier_block *nb,
 
 	if (event != PSY_EVENT_PROP_CHANGED || psy != extcon->usb_psy)
 		return NOTIFY_DONE;
+
+	if (mid7021_wusb(extcon->tcpc_dev)) {
+		queue_work(extcon->extcon_wq, &extcon->port_work);
+		return NOTIFY_OK;
+	}
 
 	ret = power_supply_get_property(psy,
 				POWER_SUPPLY_PROP_ONLINE, &pval);
@@ -357,6 +392,12 @@ static int mtk_extcon_tcpc_notifier(struct notifier_block *nb,
 			container_of(nb, struct mtk_extcon_info, tcpc_nb);
 	struct device *dev = extcon->dev;
 	bool vbus_on;
+
+	if (mid7021_wusb(extcon->tcpc_dev)) {
+		if (event == TCP_NOTIFY_TYPEC_STATE)
+			queue_work(extcon->extcon_wq, &extcon->port_work);
+		return NOTIFY_OK;
+	}
 
 	switch (event) {
 	case TCP_NOTIFY_SOURCE_VBUS:
@@ -579,10 +620,10 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	extcon->dev = dev;
 
 	/* vbus */
-	extcon->vbus = regulator_get_name(dev, "vbus");
+	extcon->vbus = devm_regulator_get(dev, "vbus");
 	if (IS_ERR(extcon->vbus)) {
 		dev_err(dev, "failed to get vbus\n");
-		return -EPROBE_DEFER;;
+		return PTR_ERR(extcon->vbus);
 	}
 
 	/* extcon */
@@ -606,21 +647,26 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	}
 
 	conn_pdev = of_find_device_by_node(conn_np);
+	of_node_put(conn_np);
 	if (!conn_pdev) {
 		dev_info(dev, "failed to get dev-conn pdev\n");
 		return -EINVAL;
 	}
 
-	extcon->dev_conn.endpoint[0] = kasprintf(GFP_KERNEL,
+	extcon->dev_conn.endpoint[0] = devm_kasprintf(dev, GFP_KERNEL,
 				"%s-role-switch", dev_name(&conn_pdev->dev));
+	put_device(&conn_pdev->dev);
+	if (!extcon->dev_conn.endpoint[0])
+		return -ENOMEM;
 	extcon->dev_conn.endpoint[1] = dev_name(extcon->dev);
 	extcon->dev_conn.id = "usb-role-switch";
 	device_connection_add(&extcon->dev_conn);
 
 	extcon->role_sw = usb_role_switch_get(extcon->dev);
-	if (IS_ERR(extcon->role_sw)) {
+	if (IS_ERR_OR_NULL(extcon->role_sw)) {
+		device_connection_remove(&extcon->dev_conn);
 		dev_err(dev, "failed to get usb role\n");
-		return PTR_ERR(extcon->role_sw);
+		return -EPROBE_DEFER;
 	}
 
 	if (!of_property_read_u32(dev->of_node, "vbus-voltage",
@@ -636,8 +682,50 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 			"mediatek,bypss-typec-sink");
 
 	extcon->extcon_wq = create_singlethread_workqueue("extcon_usb");
-	if (!extcon->extcon_wq)
-		return -ENOMEM;
+	if (!extcon->extcon_wq) {
+		ret = -ENOMEM;
+		goto err_role;
+	}
+
+	if (of_property_read_bool(dev->of_node, "mediatek,bypss-typec-sink")) {
+		struct tcpc_device *p = tcpc_dev_get_by_name("type_c_port0");
+
+		if (!p) {
+			ret = -EPROBE_DEFER;
+			goto err_wq;
+		}
+		if (!mid7021_wusb(p)) {
+			put_device(&p->dev);
+		} else {
+			/* GPIO41 cannot independently request boost on this board. */
+			extcon->tcpc_dev = p;
+			extcon->c_role = DUAL_PROP_DR_NONE;
+			INIT_WORK(&extcon->port_work, mid7021_port_work);
+			extcon->usb_psy = power_supply_get_by_name("mtk_charger_type");
+			if (!extcon->usb_psy) {
+				ret = -EPROBE_DEFER;
+				goto err_port;
+			}
+			extcon->psy_nb.notifier_call = mtk_usb_extcon_psy_notifier;
+			ret = power_supply_reg_notifier(&extcon->psy_nb);
+			if (ret)
+				goto err_psy;
+			extcon->tcpc_nb.notifier_call = mtk_extcon_tcpc_notifier;
+			ret = register_tcp_dev_notifier(p, &extcon->tcpc_nb,
+						       TCP_NOTIFY_TYPE_USB);
+			if (ret) {
+				power_supply_unreg_notifier(&extcon->psy_nb);
+				cancel_work_sync(&extcon->port_work);
+				goto err_psy;
+			}
+			platform_set_drvdata(pdev, extcon);
+			WRITE_ONCE(g_extcon, extcon);
+			if (extcon->vbus_vol == 5000000 && extcon->vbus_cur == 500000)
+				mid7021_wusb_vbus(p, extcon->vbus);
+			queue_work(extcon->extcon_wq, &extcon->port_work);
+			return 0;
+		}
+	}
 
 	extcon->c_role = DUAL_PROP_DR_DEVICE;
 
@@ -667,14 +755,37 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 	g_extcon = extcon;
 
 	platform_set_drvdata(pdev, extcon);
-
 	return 0;
+
+err_psy:
+	power_supply_put(extcon->usb_psy);
+err_port:
+	put_device(&extcon->tcpc_dev->dev);
+err_wq:
+	destroy_workqueue(extcon->extcon_wq);
+err_role:
+	usb_role_switch_put(extcon->role_sw);
+	device_connection_remove(&extcon->dev_conn);
+	return ret;
 }
 
 static int mtk_usb_extcon_remove(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+	if (mid7021_wusb(extcon->tcpc_dev)) {
+		unregister_tcp_dev_notifier(extcon->tcpc_dev, &extcon->tcpc_nb,
+					   TCP_NOTIFY_TYPE_USB);
+		power_supply_unreg_notifier(&extcon->psy_nb);
+		mid7021_wusb_vbus(extcon->tcpc_dev, NULL);
+		cancel_work_sync(&extcon->port_work);
+		mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_NONE);
+		destroy_workqueue(extcon->extcon_wq);
+		WRITE_ONCE(g_extcon, NULL);
+		power_supply_put(extcon->usb_psy);
+		put_device(&extcon->tcpc_dev->dev);
+		usb_role_switch_put(extcon->role_sw);
+	}
 	if (extcon->dev_conn.id)
 		device_connection_remove(&extcon->dev_conn);
 
@@ -685,6 +796,10 @@ static void mtk_usb_extcon_shutdown(struct platform_device *pdev)
 {
 	struct mtk_extcon_info *extcon = platform_get_drvdata(pdev);
 
+	if (mid7021_wusb(extcon->tcpc_dev)) {
+		mid7021_wusb_vbus(extcon->tcpc_dev, NULL);
+		return;
+	}
 	if (extcon->c_role == DUAL_PROP_DR_HOST) {
 		dev_info(extcon->dev, "set host vbus off when shutdown\n");
 		mtk_usb_extcon_set_vbus(extcon, false);

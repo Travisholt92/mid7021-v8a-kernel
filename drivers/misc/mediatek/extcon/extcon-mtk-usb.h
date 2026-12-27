@@ -22,6 +22,7 @@ struct mtk_extcon_info {
 #ifdef CONFIG_TCPC_CLASS
 	struct tcpc_device *tcpc_dev;
 	struct notifier_block tcpc_nb;
+	struct work_struct port_work;
 #endif
 	bool bypss_typec_sink;
 };

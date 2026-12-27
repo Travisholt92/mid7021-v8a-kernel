@@ -514,6 +514,7 @@ static int get_vbus_voltage(struct mtk_charger_type *info,
 
 
 extern bool mt_usb_role_ready(void);
+extern bool mid7021_extcon_active(void);
 extern void mt_usb_select_device_role(void);
 extern void mt_usb_select_none_role(void);
 #if IS_ENABLED(CONFIG_CHARGER_HL7005)
@@ -560,7 +561,7 @@ static void do_charger_detection_work(struct work_struct *data)
 			type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 			hw_bc11_done(info);
 		}
-		if (mt_usb_is_device()) {
+		if (mt_usb_is_device() && !mid7021_extcon_active()) {
 			if (mt6357_data_port(type))
 				mt_usb_select_device_role();
 			else
