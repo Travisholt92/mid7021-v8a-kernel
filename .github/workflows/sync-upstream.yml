@@ -1,0 +1,31 @@
+name: Sync upstream
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: mid7021-4.19
+          fetch-depth: 0
+
+      - name: Merge upstream tip
+        run: |
+          git remote add upstream https://github.com/deadman96385/mid7021-v8a-kernel.git || true
+          git fetch upstream mid7021-4.19
+          if git merge-base --is-ancestor upstream/mid7021-4.19 HEAD; then
+            echo "Already up to date with upstream."
+            exit 0
+          fi
+          git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              merge --no-edit upstream/mid7021-4.19
+          git push origin mid7021-4.19
