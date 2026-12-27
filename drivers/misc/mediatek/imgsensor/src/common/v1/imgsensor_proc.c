@@ -505,6 +505,13 @@ static const struct file_operations fcamera_proc_fops_set_pdaf_type = {
 
 
 
+static int camera_module_info_show(struct seq_file *m, void *unused)
+{
+	/* The stock legacy name map has no entries for these six modules. */
+	seq_puts(m, "none:none\n");
+	return 0;
+}
+
 enum IMGSENSOR_RETURN imgsensor_proc_init(void)
 {
 	memset(mtk_ccm_name, 0, camera_info_size);
@@ -517,6 +524,7 @@ enum IMGSENSOR_RETURN imgsensor_proc_init(void)
 	    "driver/pdaf_type", 0664, NULL, &fcamera_proc_fops_set_pdaf_type);
 	proc_create(PROC_SENSOR_STAT, 0664, NULL, &fcamera_proc_fops_status);
 
+	proc_create_single("camera_module_info", 0444, NULL, camera_module_info_show);
 	/* Camera information */
 	proc_create(PROC_CAMERA_INFO, 0664, NULL, &fcamera_proc_fops1);
 
