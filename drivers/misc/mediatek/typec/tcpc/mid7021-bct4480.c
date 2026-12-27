@@ -97,7 +97,7 @@ static int bct_init(struct bct *b)
 static void bct_work(struct work_struct *work)
 {
 	struct bct *b = container_of(to_delayed_work(work), struct bct, work);
-	bool audio = READ_ONCE(b->port->typec_attach_old) == TYPEC_ATTACHED_AUDIO;
+	bool audio = READ_ONCE(b->port->typec_attach_new) == TYPEC_ATTACHED_AUDIO;
 	int ret;
 
 	if (READ_ONCE(b->suspended) || (b->valid && b->audio == audio))

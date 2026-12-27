@@ -72,7 +72,7 @@ static void wusb_report(struct wusb *w, int state, u8 status)
 	p->typec_remote_rp_level = state == TYPEC_ATTACHED_SNK ?
 		level : TYPEC_CC_VOLT_SNK_DFT;
 	p->typec_polarity = cc;
-	p->typec_attach_new = state;
+	WRITE_ONCE(p->typec_attach_new, state);
 	dev_info(&w->client->dev, "status=%02x attach=%d polarity=%d\n",
 		 status, state, cc);
 	tcpci_notify_typec_state(p);
@@ -107,6 +107,8 @@ static int wusb_update(struct wusb *w, int flags, int status)
 	state = wusb_partner(status);
 	/* INT is read-to-clear. A rapid unplug/replug can set both bits. */
 	if (flags & BIT(1) || state != p->typec_attach_old ||
+	    (w->sourcing && p->typec_attach_old != TYPEC_ATTACHED_SRC) ||
+	    (state == TYPEC_ATTACHED_SRC && ((status & 3) == 2) != p->typec_polarity) ||
 	    (state == TYPEC_ATTACHED_SNK &&
 	     (wusb_rp(status) != p->typec_remote_rp_level ||
 	      ((status & 3) == 2) != p->typec_polarity))) {
@@ -201,8 +203,10 @@ void mid7021_wusb_vbus(struct tcpc_device *p, struct regulator *vbus)
 	struct wusb *w = tcpc_get_dev_data(p);
 
 	tcpci_lock_typec(p);
-	if (!vbus)
-		wusb_detach(w);
+	if (!vbus && w->sourcing && wusb_detach(w)) {
+		dev_err(&w->client->dev, "VBUS disable failed during teardown\n");
+		w->sourcing = false;
+	}
 	w->vbus = vbus;
 	if (vbus && !w->stopped)
 		mod_delayed_work(system_wq, &w->sample, 0);
@@ -314,6 +318,8 @@ static int wusb_suspend(struct device *dev)
 	struct wusb *w = dev_get_drvdata(dev);
 	int ret = 0;
 
+	if (READ_ONCE(w->sourcing) && !device_may_wakeup(dev))
+		return -EBUSY;
 	WRITE_ONCE(w->suspended, true);
 	cancel_delayed_work_sync(&w->sample);
 	if (device_may_wakeup(dev))

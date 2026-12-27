@@ -136,15 +136,16 @@ EXPORT_SYMBOL(mt_usb_disconnect);
 /* Only one writer may drive the MUSB switch. PMIC detection remains
  * independent and provides the SDP/CDP decision for sink attachments.
  */
+static bool mid7021_managed;
 bool mid7021_extcon_active(void)
 {
-	return READ_ONCE(g_extcon) && mid7021_wusb(g_extcon->tcpc_dev);
+	return READ_ONCE(mid7021_managed);
 }
 
 static void mid7021_port_work(struct work_struct *work)
 {
 	struct mtk_extcon_info *e = container_of(work, struct mtk_extcon_info, port_work);
-	int state = READ_ONCE(e->tcpc_dev->typec_attach_old);
+	int state = READ_ONCE(e->tcpc_dev->typec_attach_new);
 	int role = DUAL_PROP_DR_NONE;
 	union power_supply_propval val;
 
@@ -585,7 +586,7 @@ void mt_usb_connect_v1(void)
 
 #ifdef CONFIG_TCPC_CLASS
 	/* check current role to avoid power role swap issue */
-	if (g_extcon && g_extcon->c_role == DUAL_PROP_DR_NONE)
+	if (!mid7021_extcon_active() && g_extcon && g_extcon->c_role == DUAL_PROP_DR_NONE)
 		issue_connection_work(DUAL_PROP_DR_DEVICE);
 #else
 	issue_connection_work(DUAL_PROP_DR_DEVICE);
@@ -720,6 +721,7 @@ static int mtk_usb_extcon_probe(struct platform_device *pdev)
 			}
 			platform_set_drvdata(pdev, extcon);
 			WRITE_ONCE(g_extcon, extcon);
+			WRITE_ONCE(mid7021_managed, true);
 			if (extcon->vbus_vol == 5000000 && extcon->vbus_cur == 500000)
 				mid7021_wusb_vbus(p, extcon->vbus);
 			queue_work(extcon->extcon_wq, &extcon->port_work);
@@ -781,6 +783,7 @@ static int mtk_usb_extcon_remove(struct platform_device *pdev)
 		cancel_work_sync(&extcon->port_work);
 		mtk_usb_extcon_set_role(extcon, DUAL_PROP_DR_NONE);
 		destroy_workqueue(extcon->extcon_wq);
+		WRITE_ONCE(mid7021_managed, false);
 		WRITE_ONCE(g_extcon, NULL);
 		power_supply_put(extcon->usb_psy);
 		put_device(&extcon->tcpc_dev->dev);
