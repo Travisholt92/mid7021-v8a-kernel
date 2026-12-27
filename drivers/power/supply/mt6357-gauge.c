@@ -2344,21 +2344,17 @@ static int ptim_resist_get(struct mtk_gauge *gauge,
 	int ret;
 
 	if (!IS_ERR(gauge->chan_ptim_r)) {
-		ret = iio_read_channel_processed(
-			gauge->chan_ptim_r, val);
-		if (ret < 0)
-			bm_err("[%s]read fail,ret=%d\n", __func__, ret);
-	} else {
-		/* MID7021: AUXADC IMIX_R channel is unavailable on arm64
-		 * (-ENODEV); feed the fuelgauge the onn 3200mAh (U308580PHV)
-		 * cell nominal internal resistance instead of -ENOTSUPP. With
-		 * no resistance the daemon computed a false-low vboot that
-		 * tripped the post-SurfaceFlinger low-battery poweroff. */
-		*val = 100; /* mOhm nominal DC-IR; refine vs stock if needed */
-		ret = 0;
+		ret = iio_read_channel_raw(gauge->chan_ptim_r, val);
+		if (ret >= 0 && *val > 0)
+			return 0;
 	}
 
-	return ret;
+	/* Keep the legacy estimate only when there is no usable calibration.
+	 * The integer-only fuel gauge daemon ABI cannot represent no data.
+	 */
+	dev_warn_once(&gauge->pdev->dev, "no valid IMIX_R, using reference 100 mOhm estimate\n");
+	*val = 100;
+	return 0;
 }
 
 static int coulomb_interrupt_ht_set(struct mtk_gauge *gauge,
@@ -3226,6 +3222,8 @@ static int mt6357_gauge_probe(struct platform_device *pdev)
 		&pdev->dev, "pmic_ptim_r");
 	if (IS_ERR(gauge->chan_ptim_r)) {
 		ret = PTR_ERR(gauge->chan_ptim_r);
+		if (ret == -EPROBE_DEFER)
+			return ret;
 		bm_err("chan_ptim_r auxadc get fail, ret=%d\n",
 			ret);
 	}
