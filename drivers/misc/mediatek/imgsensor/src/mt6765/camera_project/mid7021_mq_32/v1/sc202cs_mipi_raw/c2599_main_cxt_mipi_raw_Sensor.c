@@ -28,30 +28,10 @@
 #define PFX "c2599_main_camera_sensor_kd"
 #define LOG_INF(format, args...)    pr_err(PFX "[%s] " format, __func__, ##args)
 
-#define MULTI_WRITE 1
-
-extern void c2599_runtime_clk_dump(void);
-extern void c2599_runtime_regulator_dump(void);
-extern void c2599_runtime_mclk_dump(void);
-
 static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
-/*
- * Mode timing = the stock c2599 imgsensor_info struct (sensor_id 0x020e @
- * VA 0xc14828a0, modes @ 0xc14828a8; sub twin 0x020f @ 0xc1482f80 is
- * byte-identical): pclk 90MHz, linelength 2440, framelength 1232,
- * mipi_pixel_rate 72MHz, settle 85 -> 29.9fps. The 84MHz struct tried in
- * build #10 belongs to a gc02m1 variant (sensor_id 0x02e1) - wrong donor.
- * MASQUERADE (build #11): registered name/ID are gc02m1_cxt_mipi_raw 0x02e1 /
- * gc02m1sub_cxt_mipi_raw 0x02e2 because the RUNNING grafted vendor HAL only carries
- * userspace camera support (tuning/NVRAM/metadata/seninf setup) for those;
- * the register-level programming below stays c2599 (raw silicon ID 0x020e).
- * Previous values (pclk/mipi 177.6MHz, framelength 3696) were internally
- * inconsistent: they computed to 19.7fps while declaring max_framerate 300,
- * so the ISP was told to expect timing the sensor never produced (no SOF).
- */
 static struct imgsensor_info_struct imgsensor_info = {
-	.sensor_id = C2599_MAIN_CXT_SENSOR_ID,    /* 0x2599 */
+	.sensor_id = MID7021_SENSOR_ID,
 	.checksum_value = 0xf7375923,
 	.pre = {
 		.pclk = 90000000,
@@ -147,7 +127,7 @@ static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_B,	/* stock=0 (RAW_B), verified from stock binary 2026-08-10 */
 	.mclk = 24,
 	.mipi_lane_num = SENSOR_MIPI_1_LANE,
-	.i2c_addr_table = {0x6c, 0xff},	/* 0x6d REVERTED: adding it broke main detection (#8) */
+	.i2c_addr_table = {0x6c, 0x6d, 0xff},
 	.i2c_speed = 400,
 };
 
@@ -174,56 +154,12 @@ static struct SENSOR_WINSIZE_INFO_STRUCT imgsensor_winsize_info[5] = {
 	{1600, 1200, 0, 0, 1600, 1200, 1600, 1200, 0, 0, 1600, 1200, 0, 0, 1600, 1200}  /* slim video */
 };
 
-#if MULTI_WRITE
-#define I2C_BUFFER_LEN 765   /* 255 * 3 (16-bit addr + 8-bit data) */
-#else
-#define I2C_BUFFER_LEN 3
-#endif
-
-/* 16-bit register address, 8-bit data */
-static kal_uint16 c2599_table_write_cmos_sensor(kal_uint16 *para, kal_uint32 len)
-{
-	char puSendCmd[I2C_BUFFER_LEN];
-	kal_uint32 tosend, IDX;
-	kal_uint16 addr = 0, data;
-
-	tosend = 0;
-	IDX = 0;
-	while (len > IDX) {
-		addr = para[IDX];
-		data = para[IDX + 1];
-		puSendCmd[tosend++] = (char)((addr >> 8) & 0xff);
-		puSendCmd[tosend++] = (char)(addr & 0xff);
-		puSendCmd[tosend++] = (char)(data & 0xff);
-		IDX += 2;
-#if MULTI_WRITE
-		if ((I2C_BUFFER_LEN - tosend) < 3 || IDX == len) {
-			iBurstWriteReg_multi(puSendCmd, tosend, imgsensor.i2c_write_id, 3,
-					     imgsensor_info.i2c_speed);
-			tosend = 0;
-		}
-#else
-		iWriteRegI2CTiming(puSendCmd, 3, imgsensor.i2c_write_id, imgsensor_info.i2c_speed);
-		tosend = 0;
-#endif
-	}
-	return 0;
-}
-
 static kal_uint16 read_cmos_sensor(kal_uint32 addr)
 {
 	kal_uint16 get_byte = 0;
-	int ret;
 	char pu_send_cmd[2] = {(char)((addr >> 8) & 0xff), (char)(addr & 0xff)};
 
-	c2599_runtime_mclk_dump();
-	c2599_runtime_clk_dump();
-	c2599_runtime_regulator_dump();
-	ret = iReadRegI2C(pu_send_cmd, 2, (u8 *)&get_byte, 1,
-		imgsensor.i2c_write_id);
-	pr_err("C2599DIAG SENSOR_READ reg=0x%04x id=0x%02x ret=%d data=0x%02x t_ns=%llu\n",
-		(unsigned int)addr, imgsensor.i2c_write_id, ret,
-		get_byte & 0xff, ktime_get_ns());
+	iReadRegI2C(pu_send_cmd, 2, (u8 *)&get_byte, 1, imgsensor.i2c_write_id);
 	return get_byte;
 }
 
@@ -239,19 +175,6 @@ static void set_dummy(void)
 {
 	write_cmos_sensor(0x0340, (imgsensor.frame_length >> 8) & 0xff);
 	write_cmos_sensor(0x0341, imgsensor.frame_length & 0xff);
-}
-
-static kal_uint32 return_sensor_id(void)
-{
-	/* raw silicon ID is 0x020e; report the ID the 100135925
-	 * vendor HAL has userspace support for (sc202cs_mipi_raw)
-	 */
-	kal_uint32 raw_id =
-		((read_cmos_sensor(0x0000) << 8) | read_cmos_sensor(0x0001));
-
-	if (raw_id == 0x020e)
-		return C2599_MAIN_CXT_SENSOR_ID;
-	return raw_id;
 }
 
 static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
@@ -373,31 +296,16 @@ static void night_mode(kal_bool enable)
 
 static void streaming_control(kal_bool enable)
 {
-	LOG_INF("streaming_enable(0=Sw Standby,1=streaming): %d\n", enable);
+	write_cmos_sensor(0x0100, enable ? 1 : 0);
 	if (enable) {
-		kal_uint16 mode, fc1, fc2;
-
-		write_cmos_sensor(0x0100, 0x01);
-		/* DIAG: SMIA mode readback + frame counter delta splits
-		 * sensor-not-emitting vs receiver-not-catching (no SOF wall)
-		 */
-		mdelay(5);
-		mode = read_cmos_sensor(0x0100);
-		fc1 = read_cmos_sensor(0x0005);
-		mdelay(70);	/* ~2 frames at 30fps */
-		fc2 = read_cmos_sensor(0x0005);
-		pr_err("C2599DIAG STREAM_ON readback mode=0x%x framecnt %u -> %u (%s)\n",
-			mode, fc1, fc2,
-			fc2 != fc1 ? "SENSOR EMITTING" : "SENSOR NOT COUNTING");
-	} else {
-		write_cmos_sensor(0x0100, 0x00);
+		write_cmos_sensor(0xe01a, 0x50);
+		write_cmos_sensor(0xe01d, 0x44);
+		write_cmos_sensor(0xe020, 0x9f);
+		write_cmos_sensor(0x340f, 0x13);
 	}
 }
 
-/* === captured c2599 init/preview register table (16-bit addr, 8-bit data) === */
-kal_uint16 addr_data_pair_init_c2599[] = {
-	/* stock writes stream-off FIRST, before soft reset (verified from stock binary 2026-08-10) */
-	0x0100, 0x00,
+static const u16 addr_data_pair_init_c2599[] = {
 	0x0103, 0x01,
 	0x0400, 0x41,
 	0x0401, 0xa5,
@@ -481,36 +389,19 @@ kal_uint16 addr_data_pair_init_c2599[] = {
 	0x328b, 0xe9,
 	0x328d, 0x0c,
 	0x0101, 0x00,
-	0x3904, 0x00,
+	0x3904, MID7021_SUB ? 0x03 : 0x00,
 	0x0343, 0x88,
 	0x0100, 0x00,
 };
 
-/* preview/capture/video modes: the captured single mode is fully programmed in init;
- * stream-on is handled by streaming_control(). These re-assert stream-off→on cleanly.
- */
-kal_uint16 addr_data_pair_preview_c2599[] = {
-	0x0100, 0x01,
-};
-
 static void sensor_init(void)
 {
-	LOG_INF("E\n");
-	c2599_table_write_cmos_sensor(addr_data_pair_init_c2599,
-		sizeof(addr_data_pair_init_c2599) / sizeof(kal_uint16));
-}
+	unsigned int i;
 
-static void preview_setting(void)
-{
-	LOG_INF("E\n");
-	c2599_table_write_cmos_sensor(addr_data_pair_preview_c2599,
-		sizeof(addr_data_pair_preview_c2599) / sizeof(kal_uint16));
+	for (i = 0; i < ARRAY_SIZE(addr_data_pair_init_c2599); i += 2)
+		write_cmos_sensor(addr_data_pair_init_c2599[i],
+				  addr_data_pair_init_c2599[i + 1]);
 }
-
-static void capture_setting(void)    { preview_setting(); }
-static void normal_video_setting(void) { preview_setting(); }
-static void hs_video_setting(void)    { preview_setting(); }
-static void slim_video_setting(void)  { preview_setting(); }
 
 static kal_uint32 set_test_pattern_mode(kal_bool enable)
 {
@@ -521,63 +412,37 @@ static kal_uint32 set_test_pattern_mode(kal_bool enable)
 	return ERROR_NONE;
 }
 
-static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
+static kal_uint32 probe_sensor(UINT32 *id, bool opening)
 {
+	unsigned int i, retry;
 
-	kal_uint8 i = 0;
-	kal_uint8 retry = 2;
-
-	while (imgsensor_info.i2c_addr_table[i] != 0xff) {
+	for (i = 0; imgsensor_info.i2c_addr_table[i] != 0xff; i++) {
 		spin_lock(&imgsensor_drv_lock);
 		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
 		spin_unlock(&imgsensor_drv_lock);
-		do {
-			*sensor_id = return_sensor_id();
-			if (*sensor_id == imgsensor_info.sensor_id) {
-				LOG_INF("c2599 i2c id:0x%x sensor id:0x%x\n",
-					imgsensor.i2c_write_id, *sensor_id);
+		for (retry = 0; retry < 2; retry++) {
+			*id = read_cmos_sensor(0x0000) << 8;
+			*id |= read_cmos_sensor(0x0001);
+			if (*id == 0x020e) {
+				*id = imgsensor_info.sensor_id;
 				return ERROR_NONE;
 			}
-			LOG_INF("c2599 id fail, write id:0x%x id:0x%x\n",
-				imgsensor.i2c_write_id, *sensor_id);
-			retry--;
-		} while (retry > 0);
-		i++;
-		retry = 2;
+		}
+		/* Stock open also accepts a native sub ID after both retries. */
+		if (opening && *id == imgsensor_info.sensor_id)
+			return ERROR_NONE;
 	}
-	if (*sensor_id != imgsensor_info.sensor_id) {
-		*sensor_id = 0xFFFFFFFF;
-		return ERROR_SENSOR_CONNECT_FAIL;
-	}
-	return ERROR_NONE;
+	if (*id == imgsensor_info.sensor_id)
+		return ERROR_NONE;
+	*id = 0xffffffff;
+	return ERROR_SENSOR_CONNECT_FAIL;
 }
 
 static kal_uint32 open(void)
 {
-	kal_uint8 i = 0;
-	kal_uint8 retry = 2;
-	kal_uint32 sensor_id = 0;
+	UINT32 id = 0;
 
-	LOG_INF("c2599, MIPI 1LANE\n");
-
-	while (imgsensor_info.i2c_addr_table[i] != 0xff) {
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
-		spin_unlock(&imgsensor_drv_lock);
-		do {
-			sensor_id = return_sensor_id();
-			if (sensor_id == imgsensor_info.sensor_id) {
-				LOG_INF("i2c id:0x%x sensor id:0x%x\n", imgsensor.i2c_write_id, sensor_id);
-				break;
-			}
-			retry--;
-		} while (retry > 0);
-		i++;
-		if (sensor_id == imgsensor_info.sensor_id)
-			break;
-		retry = 2;
-	}
-	if (imgsensor_info.sensor_id != sensor_id)
+	if (probe_sensor(&id, true))
 		return ERROR_SENSOR_CONNECT_FAIL;
 
 	sensor_init();
@@ -601,7 +466,6 @@ static kal_uint32 open(void)
 static kal_uint32 close(void)
 {
 	LOG_INF("E\n");
-	streaming_control(KAL_FALSE);
 	return ERROR_NONE;
 }
 
@@ -617,7 +481,6 @@ static kal_uint32 preview(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 	imgsensor.min_frame_length = imgsensor_info.pre.framelength;
 	imgsensor.autoflicker_en = KAL_FALSE;
 	spin_unlock(&imgsensor_drv_lock);
-	preview_setting();
 	return ERROR_NONE;
 }
 
@@ -633,7 +496,6 @@ static kal_uint32 capture(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 	imgsensor.min_frame_length = imgsensor_info.cap.framelength;
 	imgsensor.autoflicker_en = KAL_FALSE;
 	spin_unlock(&imgsensor_drv_lock);
-	capture_setting();
 	return ERROR_NONE;
 }
 
@@ -649,7 +511,6 @@ static kal_uint32 normal_video(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 	imgsensor.min_frame_length = imgsensor_info.normal_video.framelength;
 	imgsensor.autoflicker_en = KAL_FALSE;
 	spin_unlock(&imgsensor_drv_lock);
-	normal_video_setting();
 	return ERROR_NONE;
 }
 
@@ -667,7 +528,6 @@ static kal_uint32 hs_video(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 	imgsensor.dummy_pixel = 0;
 	imgsensor.autoflicker_en = KAL_FALSE;
 	spin_unlock(&imgsensor_drv_lock);
-	hs_video_setting();
 	return ERROR_NONE;
 }
 
@@ -685,7 +545,6 @@ static kal_uint32 slim_video(MSDK_SENSOR_EXPOSURE_WINDOW_STRUCT *image_window,
 	imgsensor.dummy_pixel = 0;
 	imgsensor.autoflicker_en = KAL_FALSE;
 	spin_unlock(&imgsensor_drv_lock);
-	slim_video_setting();
 	return ERROR_NONE;
 }
 
@@ -959,7 +818,7 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		set_video_mode(*feature_data);
 		break;
 	case SENSOR_FEATURE_CHECK_SENSOR_ID:
-		get_imgsensor_id(feature_return_para_32);
+		probe_sensor(feature_return_para_32, false);
 		break;
 	case SENSOR_FEATURE_SET_AUTO_FLICKER_MODE:
 		set_auto_flicker_mode((BOOL)*feature_data_16, *(feature_data_16 + 1));
@@ -1039,7 +898,7 @@ static struct SENSOR_FUNCTION_STRUCT sensor_func = {
 	close
 };
 
-UINT32 C2599_MAIN_CXT_MIPI_RAW_SensorInit(struct SENSOR_FUNCTION_STRUCT **pfFunc)
+UINT32 MID7021_SENSOR_INIT(struct SENSOR_FUNCTION_STRUCT **pfFunc)
 {
 	if (pfFunc != NULL)
 		*pfFunc = &sensor_func;

@@ -54,7 +54,7 @@
 static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
 static struct imgsensor_info_struct imgsensor_info = {
-	.sensor_id = GC02M1_TSP_P410AE_SENSOR_ID,
+	.sensor_id = MID7021_SENSOR_ID,
 	.checksum_value = 0xf7375923,
 	.pre = {
 		.pclk = 84000000,
@@ -153,7 +153,7 @@ static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_output_dataformat = SENSOR_OUTPUT_FORMAT_RAW_R,
 	.mclk = 24,
 	.mipi_lane_num = SENSOR_MIPI_1_LANE,
-	.i2c_addr_table = {0x60, 0x6e, 0xff},
+	.i2c_addr_table = {0x6e, 0x20, 0xff},
 	.i2c_speed = 400,
 };
 
@@ -243,9 +243,44 @@ static void set_dummy(void)
 	write_cmos_sensor(0x42, imgsensor.frame_length & 0xff);
 }
 
+static u8 gc02m1_otp_byte(u8 offset)
+{
+	write_cmos_sensor(0x17, offset);
+	write_cmos_sensor(0xf3, 0x34);
+	return read_cmos_sensor(0x19);
+}
+
 static kal_uint32 return_sensor_id(void)
 {
-	return ((read_cmos_sensor(0xf0) << 8) | read_cmos_sensor(0xf1));
+	static const u8 otp_setup[][2] = {
+		{0xfe, 0x00}, {0xfc, 0x01}, {0xf4, 0x41}, {0xf5, 0xc0},
+		{0xf6, 0x44}, {0xf8, 0x38}, {0xf9, 0x82}, {0xfa, 0x00},
+		{0xfd, 0x80}, {0xfc, 0x81}, {0xf7, 0x01}, {0xfc, 0x80},
+		{0xfc, 0x80}, {0xfc, 0x80}, {0xfc, 0x8e}, {0xf3, 0x30},
+		{0xfe, 0x02},
+	};
+	u32 id = read_cmos_sensor(0xf0) << 8;
+	u8 flag, offset;
+	unsigned int i;
+
+	id |= read_cmos_sensor(0xf1);
+	id += MID7021_SUB;
+	if (!id)
+		return 0;
+
+	for (i = 0; i < ARRAY_SIZE(otp_setup); i++)
+		write_cmos_sensor(otp_setup[i][0], otp_setup[i][1]);
+
+	flag = gc02m1_otp_byte(0x78);
+	if (flag == 0x04 || flag == 0x0d) {
+		offset = flag == 0x04 ? 0x80 : 0xc0;
+		/* Only the second byte contributes to the module ID. */
+		gc02m1_otp_byte(offset);
+		id += gc02m1_otp_byte(offset + 8);
+	}
+	write_cmos_sensor(0xf7, 0x01);
+	write_cmos_sensor(0xfe, 0x00);
+	return id;
 }
 
 static void set_max_framerate(UINT16 framerate, kal_bool min_framelength_en)
@@ -416,11 +451,11 @@ static void night_mode(kal_bool enable)
 	/* No Need to implement this function */
 }
 
-kal_uint16 addr_data_pair_init_gc02m1[] = {
+static kal_uint16 addr_data_pair_init_gc02m1[] = {
 	/*system*/
 	0xfc, 0x01,
 	0xf4, 0x41,
-	0xf5, 0xc0,
+	0xf5, 0xe3,
 	0xf6, 0x44,
 	0xf8, 0x38,
 	0xf9, 0x82,
@@ -456,7 +491,7 @@ kal_uint16 addr_data_pair_init_gc02m1[] = {
 	0x0a, 0x02,
 	0x0d, 0x04,
 	0x0e, 0xbc,
-	0x17, GC02M1_MIRROR,
+	0x17, 0x80,
 	0x19, 0x04,
 	0x24, 0x00,
 	0x56, 0x20,
@@ -480,7 +515,7 @@ kal_uint16 addr_data_pair_init_gc02m1[] = {
 	/*analog voltage*/
 	0x39, 0x07,
 	0x43, 0x04,
-	0x46, 0x2a,
+	0x46, 0x4a,
 	0x7c, 0xa0,
 	0xd0, 0xbe,
 	0xd1, 0x60,
@@ -511,7 +546,7 @@ kal_uint16 addr_data_pair_init_gc02m1[] = {
 
 	/*ISP*/
 	0xfe, 0x01,
-	0x53, 0x44,
+	0x53, 0x54,
 	0x87, 0x53,
 	0x89, 0x03,
 
@@ -627,6 +662,7 @@ kal_uint16 addr_data_pair_init_gc02m1[] = {
 	/*mipi*/
 	0xfe, 0x03,
 	0x01, 0x23,
+	0x02, 0x1d,
 	0x03, 0xce,
 	0x04, 0x48,
 	0x15, 0x00,
@@ -646,27 +682,27 @@ kal_uint16 addr_data_pair_init_gc02m1[] = {
 	0x3e, 0x00,
 };
 
-kal_uint16 addr_data_pair_preview_gc02m1[] = {
+static kal_uint16 addr_data_pair_preview_gc02m1[] = {
 	0xfe, 0x00,
 	0x3e, 0x90,
 };
 
-kal_uint16 addr_data_pair_capture_gc02m1[] = {
+static kal_uint16 addr_data_pair_capture_gc02m1[] = {
 	0xfe, 0x00,
 	0x3e, 0x90,
 };
 
-kal_uint16 addr_data_pair_normal_video_gc02m1[] = {
+static kal_uint16 addr_data_pair_normal_video_gc02m1[] = {
 	0xfe, 0x00,
 	0x3e, 0x90,
 };
 
-kal_uint16 addr_data_pair_hs_video_gc02m1[] = {
+static kal_uint16 addr_data_pair_hs_video_gc02m1[] = {
 	0xfe, 0x00,
 	0x3e, 0x90,
 };
 
-kal_uint16 addr_data_pair_slim_video_gc02m1[] = {
+static kal_uint16 addr_data_pair_slim_video_gc02m1[] = {
 	0xfe, 0x00,
 	0x3e, 0x90,
 };
@@ -725,63 +761,6 @@ static void slim_video_setting(void)
 		sizeof(addr_data_pair_slim_video_gc02m1) /
 		sizeof(kal_uint16));
 }
-#define READ_OTP 1
-#if READ_OTP
-static kal_uint8 otp_data[24];
-#define OTP_SIZE 17
-#define OTP_OFFSET 0x78
-
-static void read_otp_data()
-{
-	int i;
-	int offset[17]= {0x78,0x80,0x88,0x90,0x98,0xa0,0xa8,0xb0,0xb8,0xc0,0xc8,0xd0,0xd8,0xe0,0xe8,0xf0,0xf8};
-
-	write_cmos_sensor(0xfe, 0x00);
-	write_cmos_sensor(0xfc, 0x01);
-	write_cmos_sensor(0xf4, 0x41);
-	write_cmos_sensor(0xf5, 0xc0);
-	write_cmos_sensor(0xf6, 0x44);
-	write_cmos_sensor(0xf8, 0x38);
-	write_cmos_sensor(0xf9, 0x82);
-	write_cmos_sensor(0xfa, 0x00);
-	write_cmos_sensor(0xfd, 0x80);
-	write_cmos_sensor(0xfc, 0x81);
-	write_cmos_sensor(0xf7, 0x01);
-	write_cmos_sensor(0xfc, 0x80);
-	write_cmos_sensor(0xfc, 0x80);
-	write_cmos_sensor(0xfc, 0x80);
-	write_cmos_sensor(0xfc, 0x8e);
-	write_cmos_sensor(0xf3, 0x30);
-	write_cmos_sensor(0xfe, 0x02);
-	for(i = 0; i < OTP_SIZE; i++){
-		write_cmos_sensor(0x17, offset[i]);
-		write_cmos_sensor(0xf3, 0x34);
-		otp_data[i] = read_cmos_sensor(0x19);
-		LOG_INF("otp_data[%d] = 0x%x\n", i, otp_data[i]);
-	}
-	write_cmos_sensor(0xf7, 0x00);
-	write_cmos_sensor(0xfe, 0x00);
-}
-unsigned int gc02m1_read_region(struct i2c_client *client,unsigned int addr,unsigned char *data, unsigned int size)
-{
-	if(size <= 8) {
-		if(0x40 == otp_data[0]) {
-			memcpy(data, otp_data+1 + addr, size);
-		} else if(0x10 == otp_data[0]) {
-			memcpy(data, otp_data+9 + addr, size);
-		} else {
-			size = 0;
-		}
-	} else if(size > 17){
-		memcpy(data,otp_data,17);
-		return 17;
-	}else{
-		memcpy(data,otp_data,size);
-	}
-	return size;
-}
-#endif
-
 static kal_uint32 set_test_pattern_mode(kal_bool enable)
 {
 	LOG_INF("enable: %d\n", enable);
@@ -812,21 +791,9 @@ static kal_uint32 get_imgsensor_id(UINT32 *sensor_id)
 		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
 		spin_unlock(&imgsensor_drv_lock);
 		do {
-			*sensor_id = return_sensor_id()+1;
+			*sensor_id = return_sensor_id();
 			if (*sensor_id == imgsensor_info.sensor_id) {
 				LOG_INF("gc02m1 i2c write id: 0x%x, sensor id: 0x%x\n", imgsensor.i2c_write_id, *sensor_id);
-#if READ_OTP
-				read_otp_data();
-#endif
-#ifdef CONFIG_TINNO_PRODUCT_INFO
-#ifdef HAWAIIPL_P411AE
-        FULL_PRODUCT_DEVICE_INFO_CAMERA(GC02M1_TSP_P410AE_SENSOR_ID, 4, "gc02m1_p411be_mipi_raw",
-                imgsensor_info.cap.grabwindow_width, imgsensor_info.cap.grabwindow_height);
-#else
-        FULL_PRODUCT_DEVICE_INFO_CAMERA(GC02M1_TSP_P410AE_SENSOR_ID, 4, "gc02m1_p410ae_mipi_raw",
-                imgsensor_info.cap.grabwindow_width, imgsensor_info.cap.grabwindow_height);
-#endif
-#endif		
 				return ERROR_NONE;
 			}
 			LOG_INF("gc02m1 Read sensor id fail, write id: 0x%x, id: 0x%x\n", imgsensor.i2c_write_id, *sensor_id);
@@ -856,7 +823,7 @@ static kal_uint32 open(void)
 		imgsensor.i2c_write_id = imgsensor_info.i2c_addr_table[i];
 		spin_unlock(&imgsensor_drv_lock);
 		do {
-			sensor_id = return_sensor_id()+1;
+			sensor_id = return_sensor_id();
 			if (sensor_id == imgsensor_info.sensor_id) {
 				LOG_INF(" i2c write id: 0x%x, sensor id: 0x%x\n", imgsensor.i2c_write_id, sensor_id);
 				break;
@@ -1301,24 +1268,6 @@ static kal_uint32 get_default_framerate_by_scenario(enum MSDK_SCENARIO_ID_ENUM s
 	}
 	return ERROR_NONE;
 }
-static kal_uint32 streaming_control(kal_bool enable)
-{
-	//int timeout = 100;
-	//int i = 0;
-	//int framecnt = 0;
-
-	LOG_INF("streaming_enable(0=Sw Standby, 1=streaming): %d\n", enable);
-	if (enable) {
-        write_cmos_sensor(0xfe, 0x00);	
-	    write_cmos_sensor(0x3e, 0x90); /* stream on */
-		mDELAY(10);
-	} else {
-        write_cmos_sensor(0xfe, 0x00);
-        write_cmos_sensor(0x3e, 0x00); /* stream off */
-	}
-	return ERROR_NONE;
-}
-
 static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 	UINT8 *feature_para, UINT32 *feature_para_len)
 {
@@ -1456,17 +1405,6 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 		ihdr_write_shutter_gain((UINT16)*feature_data, (UINT16)*(feature_data + 1),
 			(UINT16)*(feature_data + 2));
 		break;
-	case SENSOR_FEATURE_SET_STREAMING_SUSPEND:
-		LOG_INF("SENSOR_FEATURE_SET_STREAMING_SUSPEND\n");
-		streaming_control(KAL_FALSE);
-		break;
-	case SENSOR_FEATURE_SET_STREAMING_RESUME:
-		LOG_INF("SENSOR_FEATURE_SET_STREAMING_RESUME, shutter:%llu\n", *feature_data);
-		if (*feature_data != 0) {
-			set_shutter(*feature_data);
-		}
-		streaming_control(KAL_TRUE);
-		break;
 	case SENSOR_FEATURE_SET_SHUTTER_FRAME_TIME:
 		set_shutter_frame_length((UINT16) (*feature_data), (UINT16) (*(feature_data + 1)));
 		break;
@@ -1485,7 +1423,7 @@ static struct SENSOR_FUNCTION_STRUCT sensor_func = {
 	close
 };
 
-UINT32 GC02M1_TSP_P410AE_MIPI_RAW_SensorInit(struct SENSOR_FUNCTION_STRUCT **pfFunc)
+UINT32 MID7021_SENSOR_INIT(struct SENSOR_FUNCTION_STRUCT **pfFunc)
 {
 	/* To Do : Check Sensor status here */
 	if (pfFunc != NULL)

@@ -58,7 +58,15 @@ endif
 endef
 
 
+ifeq ($(ARCH_MTK_PROJECT),mid7021_mq_32)
+# Each module needs independent imgsensor state and a separate callback table.
+subdir-ccflags-y += -DMID7021_CAMERA_SLOTS
+sensor_names := $(subst ",,$(CONFIG_CUSTOM_KERNEL_IMGSENSOR))
+project_drv += $(addprefix camera_project/$(ARCH_MTK_PROJECT)/v1/,$(addsuffix .o,$(sensor_names)))
+else
 $(foreach drv,$(subst $\",,$(CONFIG_CUSTOM_KERNEL_IMGSENSOR)),$(eval $(call FILTER_DRV,$(drv))))
+
+endif
 
 ifneq ($(common_drv),)
 $(info xuli imgsensor drv by common $(common_drv))
@@ -90,5 +98,3 @@ endif
 subdir-ccflags-y +=  -I$(TINNO_PRODUCT_DEV_INFO_PATH)
 
 #subdir-ccflags-y +=  -DNO_CLK_METER
-subdir-ccflags-y += -DMID7021_STAGE_C2599_HOOKS
-# (removed) c2599 now built + probed via CONFIG_CUSTOM_KERNEL_IMGSENSOR FILTER_DRV (was double-build)

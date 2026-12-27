@@ -8,8 +8,6 @@
 #include <linux/atomic.h>
 #include <linux/delay.h>
 #include <linux/string.h>
-#include <linux/ktime.h>
-#include <linux/math64.h>
 
 #include "kd_camera_typedef.h"
 #include "kd_camera_feature.h"
@@ -78,17 +76,7 @@ enum IMGSENSOR_RETURN imgsensor_hw_init(struct IMGSENSOR_HW *phw)
 			of_node,
 			str_prop_name,
 			&phw->enable_sensor_by_index[i]) < 0) {
-			if (i == IMGSENSOR_SENSOR_IDX_MAIN)
-				phw->enable_sensor_by_index[i] =
-					"sc202cs_mipi_raw";
-			else if (i == IMGSENSOR_SENSOR_IDX_SUB)
-				phw->enable_sensor_by_index[i] =
-					"sc202cs_mipi_sub_raw";
-			else
-				phw->enable_sensor_by_index[i] = NULL;
-			pr_info("mid7021 camera fallback %s=%s\n",
-				str_prop_name,
-				phw->enable_sensor_by_index[i] ?: "NULL");
+			phw->enable_sensor_by_index[i] = NULL;
 		}
 	}
 	return IMGSENSOR_RETURN_SUCCESS;
@@ -108,8 +96,6 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	struct IMGSENSOR_HW_POWER_INFO   *ppwr_info;
 	struct IMGSENSOR_HW_DEVICE       *pdev;
 	int                               pin_cnt = 0;
-	bool                              c2599_diag = false;
-	u64                               diag_start_ns = 0;
 
 	while (ppwr_seq < ppower_sequence + IMGSENSOR_HW_SENSOR_MAX_NUM &&
 		ppwr_seq->name != NULL) {
@@ -126,13 +112,6 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	if (ppwr_seq->name == NULL)
 		return IMGSENSOR_RETURN_ERROR;
 
-	if (pcurr_idx && (strstr(pcurr_idx, "c2599") || strstr(pcurr_idx, "_cxt"))) {
-		c2599_diag = true;
-		diag_start_ns = ktime_get_ns();
-		pr_err("C2599DIAG POWER_BEGIN idx=%d status=%d name=%s t_ns=%llu\n",
-			sensor_idx, pwr_status, pcurr_idx, diag_start_ns);
-	}
-
 	ppwr_info = ppwr_seq->pwr_info;
 
 	while (ppwr_info->pin != IMGSENSOR_HW_PIN_NONE &&
@@ -141,21 +120,6 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 		if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON &&
 		   ppwr_info->pin != IMGSENSOR_HW_PIN_UNDEF) {
 			pdev = phw->pdev[psensor_pwr->id[ppwr_info->pin]];
-		/*pr_debug(
-		 *  "sensor_idx = %d, pin=%d, pin_state_on=%d, hw_id =%d\n",
-		 *  sensor_idx,
-		 *  ppwr_info->pin,
-		 *  ppwr_info->pin_state_on,
-		 * psensor_pwr->id[ppwr_info->pin]);
-		 */
-
-			if (c2599_diag)
-				pr_err("C2599DIAG POWER_SET_BEGIN pin=%d state=%d delay_ms=%d elapsed_us=%llu t_ns=%llu\n",
-					ppwr_info->pin, ppwr_info->pin_state_on,
-					ppwr_info->pin_on_delay,
-					div_u64(ktime_get_ns() - diag_start_ns, 1000),
-					ktime_get_ns());
-
 			if (pdev->set != NULL)
 				pdev->set(
 				    pdev->pinstance,
@@ -163,17 +127,7 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 				    ppwr_info->pin,
 				    ppwr_info->pin_state_on);
 
-			if (c2599_diag)
-				pr_err("C2599DIAG POWER_SET_DONE pin=%d elapsed_us=%llu t_ns=%llu\n",
-					ppwr_info->pin,
-					div_u64(ktime_get_ns() - diag_start_ns, 1000),
-					ktime_get_ns());
 			mdelay(ppwr_info->pin_on_delay);
-			if (c2599_diag)
-				pr_err("C2599DIAG POWER_DELAY_DONE pin=%d elapsed_us=%llu t_ns=%llu\n",
-					ppwr_info->pin,
-					div_u64(ktime_get_ns() - diag_start_ns, 1000),
-					ktime_get_ns());
 		}
 
 		ppwr_info++;
@@ -203,10 +157,6 @@ static enum IMGSENSOR_RETURN imgsensor_hw_power_sequence(
 	/* wait for power stable */
 	if (pwr_status == IMGSENSOR_HW_POWER_STATUS_ON)
 		mdelay(5);
-	if (c2599_diag)
-		pr_err("C2599DIAG POWER_END idx=%d status=%d elapsed_us=%llu t_ns=%llu\n",
-			sensor_idx, pwr_status,
-			div_u64(ktime_get_ns() - diag_start_ns, 1000), ktime_get_ns());
 	return IMGSENSOR_RETURN_SUCCESS;
 }
 
@@ -228,6 +178,18 @@ enum IMGSENSOR_RETURN imgsensor_hw_power(
 		phw->enable_sensor_by_index[(uint32_t)sensor_idx] == NULL
 		? "NULL"
 		: phw->enable_sensor_by_index[(uint32_t)sensor_idx]);
+
+#ifdef MID7021_CAMERA_SLOTS
+	/* Slot filtering must also work without camN_enable_sensor properties. */
+	if (!curr_sensor_name ||
+	    (sensor_idx != IMGSENSOR_SENSOR_IDX_MAIN &&
+	     sensor_idx != IMGSENSOR_SENSOR_IDX_SUB) ||
+	    (sensor_idx == IMGSENSOR_SENSOR_IDX_MAIN &&
+	     !strstr(curr_sensor_name, "_main_")) ||
+	    (sensor_idx == IMGSENSOR_SENSOR_IDX_SUB &&
+	     !strstr(curr_sensor_name, "_sub_")))
+		return IMGSENSOR_RETURN_ERROR;
+#endif
 
 	if (phw->enable_sensor_by_index[(uint32_t)sensor_idx] &&
 	!strstr(phw->enable_sensor_by_index[(uint32_t)sensor_idx], curr_sensor_name))

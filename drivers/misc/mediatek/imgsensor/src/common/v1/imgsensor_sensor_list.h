@@ -11,7 +11,7 @@
 
 struct IMGSENSOR_INIT_FUNC_LIST {
 	MUINT32   id;
-	MUINT8    name[32];
+	MUINT8    name[64];
 	MUINT32 (*init)(struct SENSOR_FUNCTION_STRUCT **pfFunc);
 };
 
