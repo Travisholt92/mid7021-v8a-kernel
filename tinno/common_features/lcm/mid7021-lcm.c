@@ -7,6 +7,8 @@
 #include <linux/module.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
+#include <linux/proc_fs.h>
+#include <linux/seq_file.h>
 #include <linux/regulator/consumer.h>
 #include "lcm_drv.h"
 #include "mid7021-panels.h"
@@ -20,15 +22,26 @@ static void set_util(const struct LCM_UTIL_FUNCS *funcs)
 	util = *funcs;
 }
 
+static const char *selected_panel = "none";
+
+static int lcm_info_show(struct seq_file *m, void *unused)
+{
+	seq_printf(m, "%s\n", READ_ONCE(selected_panel));
+	return 0;
+}
+
+/* Stock ATA is a constant success callback on each of the four panels. */
+static unsigned int ata_check(unsigned char *buffer)
+{
+	return 1;
+}
+
 static void params(struct LCM_PARAMS *p)
 {
 	memset(p, 0, sizeof(*p));
 	p->type = LCM_TYPE_DSI;
 	p->width = 1024;
 	p->height = 600;
-	p->physical_width = 154;
-	p->physical_height = 90;
-	p->density = 170;
 	p->dbi.te_mode = LCM_DBI_TE_MODE_DISABLED;
 	p->dsi.mode = BURST_VDO_MODE;
 	p->dsi.LANE_NUM = LCM_FOUR_LANE;
@@ -48,7 +61,6 @@ static void params(struct LCM_PARAMS *p)
 	p->dsi.horizontal_frontporch = 160;
 	p->dsi.horizontal_active_pixel = p->width;
 	p->dsi.ssc_disable = 1;
-	p->dsi.ssc_range = 2;
 	p->dsi.PLL_CLOCK = 146;
 	p->dsi.cont_clock = 1;
 	p->dsi.clk_lp_per_line_enable = 1;
@@ -130,6 +142,11 @@ static unsigned int match_id(u8 reg, u8 first, u8 second)
 }
 
 #define MID7021_LCM(model, reg, first, second)				\
+static void params_##model(struct LCM_PARAMS *p)                 \
+{                                                                \
+	WRITE_ONCE(selected_panel, #model);                             \
+	params(p);                                                      \
+}                                                                \
 static void start_##model(void)						\
 {									\
 	if (powered)							\
@@ -140,11 +157,11 @@ static unsigned int identify_##model(void)				\
 	return match_id(reg, first, second);				\
 }									\
 struct LCM_DRIVER model##_lcm_drv = {					\
-	.name = #model, .set_util_funcs = set_util, .get_params = params, \
+	.name = #model, .set_util_funcs = set_util, .get_params = params_##model, \
 	.init = start_##model, .resume = start_##model,			\
 	.suspend = suspend_panel, .compare_id = identify_##model,	\
 	.init_power = init_power, .suspend_power = suspend_power,	\
-	.resume_power = resume_power,					\
+	.resume_power = resume_power, .ata_check = ata_check,					\
 }
 
 MID7021_LCM(SAT070HK30I21Y03, 0x18, 0x56, 0x56);
@@ -189,6 +206,7 @@ static int mid7021_probe(struct platform_device *pdev)
 	reset_gpio = rst;
 	power_gpio = pwr;
 	vddio = supply;
+	proc_create_single("lcm_module_info", 0444, NULL, lcm_info_show);
 	powered = true;
 	return 0;
 }
