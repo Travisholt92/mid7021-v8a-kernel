@@ -135,7 +135,7 @@ static struct imgsensor_info_struct imgsensor_info = {
 	.ae_shut_delay_frame = 0,
 	.ae_sensor_gain_delay_frame = 0,
 	.ae_ispGain_delay_frame = 2,
-	.frame_time_delay_frame = 2,
+	.frame_time_delay_frame = 0,
 	.ihdr_support = 0,
 	.ihdr_le_firstline = 0,
 	.sensor_mode_num = 5,
@@ -333,55 +333,15 @@ static void set_shutter(kal_uint16 shutter)
 		else if(realtime_fps >= 147 && realtime_fps <= 150)
 			set_max_framerate(146, 0);
 		else
-			set_max_framerate(realtime_fps, 0);
+			set_dummy();
 	} else
-		set_max_framerate(realtime_fps, 0);
+		set_dummy();
 	write_cmos_sensor(0xfe, 0x00);
 	write_cmos_sensor(0x03, (shutter >> 8) & 0x3f);
 	write_cmos_sensor(0x04, shutter  & 0xff);
 	LOG_INF("shutter = %d, framelength = %d\n", shutter, imgsensor.frame_length);
 }
-static void set_shutter_frame_length(kal_uint16 shutter, kal_uint16 frame_length)
-{
-	  unsigned long flags;
-    kal_uint16 realtime_fps = 0;
-       kal_int32 dummy_line = 0;
 
-       spin_lock_irqsave(&imgsensor_drv_lock, flags);
-       imgsensor.shutter = shutter;
-       spin_unlock_irqrestore(&imgsensor_drv_lock, flags);
-       spin_lock(&imgsensor_drv_lock);
-       /*Change frame time */
-       if (frame_length > 1)
-          dummy_line = frame_length - imgsensor.frame_length;
-       imgsensor.frame_length = imgsensor.frame_length + dummy_line;
-       /*  */
-       if (shutter > imgsensor.frame_length - imgsensor_info.margin)
-          imgsensor.frame_length = shutter + imgsensor_info.margin;
-       if (imgsensor.frame_length > imgsensor_info.max_frame_length)
-          imgsensor.frame_length = imgsensor_info.max_frame_length;
-       spin_unlock(&imgsensor_drv_lock);
-       shutter = (shutter < imgsensor_info.min_shutter) ? imgsensor_info.min_shutter : shutter;
-       shutter = (shutter > (imgsensor_info.max_frame_length - imgsensor_info.margin)) ? (imgsensor_info.max_frame_length - imgsensor_info.margin) : shutter;
-		
-
-	realtime_fps = imgsensor.pclk / imgsensor.line_length * 10 / imgsensor.frame_length;
-
-	if (imgsensor.autoflicker_en) {
-		if(realtime_fps >= 297 && realtime_fps <= 305)
-			set_max_framerate(296, 0);
-		else if(realtime_fps >= 147 && realtime_fps <= 150)
-			set_max_framerate(146, 0);
-		else
-			set_max_framerate(realtime_fps, 0);
-	} else
-		set_max_framerate(realtime_fps, 0);
-	write_cmos_sensor(0xfe, 0x00);
-	write_cmos_sensor(0x03, (shutter >> 8) & 0x3f);
-	write_cmos_sensor(0x04, shutter  & 0xff);
-	LOG_INF("lzh shutter = %d, framelength = %d\n", shutter, imgsensor.frame_length);
-
-}
 static kal_uint16 gain2reg(const kal_uint16 gain)
 {
 	kal_uint16 reg_gain = gain << 4;
@@ -1404,9 +1364,6 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 			(UINT16)*feature_data, (UINT16)*(feature_data + 1), (UINT16)*(feature_data + 2));
 		ihdr_write_shutter_gain((UINT16)*feature_data, (UINT16)*(feature_data + 1),
 			(UINT16)*(feature_data + 2));
-		break;
-	case SENSOR_FEATURE_SET_SHUTTER_FRAME_TIME:
-		set_shutter_frame_length((UINT16) (*feature_data), (UINT16) (*(feature_data + 1)));
 		break;
 	default:
 		break;
