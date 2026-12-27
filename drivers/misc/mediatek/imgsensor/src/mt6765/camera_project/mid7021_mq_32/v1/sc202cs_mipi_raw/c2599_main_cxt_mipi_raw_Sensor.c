@@ -32,7 +32,7 @@ static DEFINE_SPINLOCK(imgsensor_drv_lock);
 
 static struct imgsensor_info_struct imgsensor_info = {
 	.sensor_id = MID7021_SENSOR_ID,
-	.checksum_value = 0xf7375923,
+	.checksum_value = 0xc06cf5b9,
 	.pre = {
 		.pclk = 90000000,
 		.linelength = 2440,
@@ -456,6 +456,7 @@ static void sensor_init(void)
 static kal_uint32 set_test_pattern_mode(kal_bool enable)
 {
 	LOG_INF("enable: %d\n", enable);
+	write_cmos_sensor(0x3c00, enable ? 0x04 : 0x43);
 	spin_lock(&imgsensor_drv_lock);
 	imgsensor.test_pattern = enable;
 	spin_unlock(&imgsensor_drv_lock);
@@ -728,7 +729,12 @@ static kal_uint32 control(enum MSDK_SCENARIO_ID_ENUM scenario_id,
 
 static kal_uint32 set_video_mode(UINT16 framerate)
 {
-	LOG_INF("framerate = %d\n", framerate);
+	if (!framerate)
+		return ERROR_NONE;
+	spin_lock(&imgsensor_drv_lock);
+	imgsensor.current_fps = framerate;
+	spin_unlock(&imgsensor_drv_lock);
+	set_max_framerate(framerate, KAL_TRUE);
 	return ERROR_NONE;
 }
 
@@ -744,55 +750,18 @@ static kal_uint32 set_max_framerate_by_scenario(enum MSDK_SCENARIO_ID_ENUM scena
 {
 	kal_uint32 frame_length;
 
-	LOG_INF("scenario_id = %d, framerate = %d\n", scenario_id, framerate);
-	switch (scenario_id) {
-	case MSDK_SCENARIO_ID_CAMERA_PREVIEW:
-		frame_length = imgsensor_info.pre.pclk / framerate * 10 / imgsensor_info.pre.linelength;
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.dummy_line = (frame_length > imgsensor_info.pre.framelength) ?
-			(frame_length - imgsensor_info.pre.framelength) : 0;
-		imgsensor.frame_length = imgsensor_info.pre.framelength + imgsensor.dummy_line;
-		imgsensor.min_frame_length = imgsensor.frame_length;
-		spin_unlock(&imgsensor_drv_lock);
-		if (imgsensor.frame_length > imgsensor.shutter)
-			set_dummy();
-		break;
-	case MSDK_SCENARIO_ID_VIDEO_PREVIEW:
-		if (framerate == 0)
-			return ERROR_NONE;
-		frame_length = imgsensor_info.normal_video.pclk / framerate * 10 / imgsensor_info.normal_video.linelength;
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.dummy_line = (frame_length > imgsensor_info.normal_video.framelength) ?
-			(frame_length - imgsensor_info.normal_video.framelength) : 0;
-		imgsensor.frame_length = imgsensor_info.normal_video.framelength + imgsensor.dummy_line;
-		imgsensor.min_frame_length = imgsensor.frame_length;
-		spin_unlock(&imgsensor_drv_lock);
-		if (imgsensor.frame_length > imgsensor.shutter)
-			set_dummy();
-		break;
-	case MSDK_SCENARIO_ID_CAMERA_CAPTURE_JPEG:
-		frame_length = imgsensor_info.cap.pclk / framerate * 10 / imgsensor_info.cap.linelength;
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.dummy_line = (frame_length > imgsensor_info.cap.framelength) ?
-			(frame_length - imgsensor_info.cap.framelength) : 0;
-		imgsensor.frame_length = imgsensor_info.cap.framelength + imgsensor.dummy_line;
-		imgsensor.min_frame_length = imgsensor.frame_length;
-		spin_unlock(&imgsensor_drv_lock);
-		if (imgsensor.frame_length > imgsensor.shutter)
-			set_dummy();
-		break;
-	default:
-		frame_length = imgsensor_info.pre.pclk / framerate * 10 / imgsensor_info.pre.linelength;
-		spin_lock(&imgsensor_drv_lock);
-		imgsensor.dummy_line = (frame_length > imgsensor_info.pre.framelength) ?
-			(frame_length - imgsensor_info.pre.framelength) : 0;
-		imgsensor.frame_length = imgsensor_info.pre.framelength + imgsensor.dummy_line;
-		imgsensor.min_frame_length = imgsensor.frame_length;
-		spin_unlock(&imgsensor_drv_lock);
-		if (imgsensor.frame_length > imgsensor.shutter)
-			set_dummy();
-		break;
-	}
+	/* All five scenarios share the same pclk, line and base frame length. */
+	if (!framerate)
+		return ERROR_NONE;
+	frame_length = imgsensor_info.pre.pclk / framerate * 10 /
+		imgsensor_info.pre.linelength;
+	spin_lock(&imgsensor_drv_lock);
+	imgsensor.frame_length = clamp_t(kal_uint32, frame_length,
+			imgsensor_info.pre.framelength, imgsensor_info.max_frame_length);
+	imgsensor.dummy_line = imgsensor.frame_length - imgsensor_info.pre.framelength;
+	imgsensor.min_frame_length = imgsensor.frame_length;
+	spin_unlock(&imgsensor_drv_lock);
+	set_dummy();
 	return ERROR_NONE;
 }
 
@@ -832,6 +801,33 @@ static kal_uint32 feature_control(MSDK_SENSOR_FEATURE_ENUM feature_id,
 	MSDK_SENSOR_REG_INFO_STRUCT *sensor_reg_data = (MSDK_SENSOR_REG_INFO_STRUCT *) feature_para;
 
 	switch (feature_id) {
+	case SENSOR_FEATURE_GET_MIPI_PIXEL_RATE:
+		*(MUINT32 *)(uintptr_t)feature_data[1] = imgsensor_info.pre.mipi_pixel_rate;
+		break;
+	case SENSOR_FEATURE_GET_PIXEL_CLOCK_FREQ_BY_SCENARIO:
+		*(MUINT32 *)(uintptr_t)feature_data[1] = imgsensor_info.pre.pclk;
+		break;
+	case SENSOR_FEATURE_GET_PERIOD_BY_SCENARIO:
+		*(MUINT32 *)(uintptr_t)feature_data[1] =
+			(imgsensor_info.pre.framelength << 16) | imgsensor_info.pre.linelength;
+		break;
+	case SENSOR_FEATURE_GET_BINNING_TYPE:
+		*feature_return_para_32 = 1;
+		*feature_para_len = 4;
+		break;
+	case SENSOR_FEATURE_GET_GAIN_RANGE_BY_SCENARIO:
+		feature_data[1] = 64;
+		feature_data[2] = 512;
+		break;
+	case SENSOR_FEATURE_GET_BASE_GAIN_ISO_AND_STEP:
+		feature_data[0] = 100;
+		feature_data[1] = 1;
+		feature_data[2] = 0;
+		break;
+	case SENSOR_FEATURE_GET_MIN_SHUTTER_BY_SCENARIO:
+		feature_data[1] = imgsensor_info.min_shutter;
+		feature_data[2] = 0;
+		break;
 	case SENSOR_FEATURE_GET_PERIOD:
 		*feature_return_para_16++ = imgsensor.line_length;
 		*feature_return_para_16 = imgsensor.frame_length;
