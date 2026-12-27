@@ -107,6 +107,12 @@ static int wusb_update(struct wusb *w, int flags, int status)
 		return flags < 0 ? flags : status;
 	}
 	state = wusb_partner(status);
+	/* Reject ambiguous CC before accepting a duplicate source report. */
+	if (state == TYPEC_ATTACHED_SRC &&
+	    (status & 3) != 1 && (status & 3) != 2) {
+		ret = wusb_detach(w);
+		return ret ?: -EAGAIN;
+	}
 	/* INT is read-to-clear. A rapid unplug/replug can set both bits. */
 	if (flags & BIT(1) || state != p->typec_attach_old ||
 	    (w->sourcing && p->typec_attach_old != TYPEC_ATTACHED_SRC) ||
@@ -121,8 +127,7 @@ static int wusb_update(struct wusb *w, int flags, int status)
 	if (state == p->typec_attach_old)
 		return 0;
 	if (state == TYPEC_ATTACHED_SRC) {
-		if (!w->vbus || (status & WUSB_VBUS) ||
-		    ((status & 3) != 1 && (status & 3) != 2))
+		if (!w->vbus || (status & WUSB_VBUS))
 			return -EAGAIN;
 		ret = regulator_enable(w->vbus);
 		if (ret)
@@ -320,11 +325,13 @@ static int wusb_suspend(struct device *dev)
 	struct wusb *w = dev_get_drvdata(dev);
 	int ret = 0;
 
-	if (READ_ONCE(w->sourcing) && !device_may_wakeup(dev))
-		return -EBUSY;
 	WRITE_ONCE(w->suspended, true);
 	cancel_delayed_work_sync(&w->sample);
-	if (device_may_wakeup(dev))
+	tcpci_lock_typec(w->port);
+	if (w->sourcing)
+		ret = -EBUSY;
+	tcpci_unlock_typec(w->port);
+	if (!ret && device_may_wakeup(dev))
 		ret = enable_irq_wake(w->irq);
 	if (ret) {
 		WRITE_ONCE(w->suspended, false);
