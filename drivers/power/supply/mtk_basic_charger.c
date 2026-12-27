@@ -196,7 +196,7 @@ static bool select_charging_current_limit(struct mtk_charger *info,
 		is_basic = true;
 	}
 
-	if (support_fast_charging(info))
+	if (!IS_ENABLED(CONFIG_CHARGER_HL7005) && support_fast_charging(info))
 		is_basic = false;
 	else {
 		is_basic = true;
@@ -209,7 +209,7 @@ static bool select_charging_current_limit(struct mtk_charger *info,
 				pdata->input_current_limit_by_aicl =
 					info->data.max_dmivr_charger_current;
 		}
-		if (is_typec_adapter(info)) {
+		if (!IS_ENABLED(CONFIG_CHARGER_HL7005) && is_typec_adapter(info)) {
 			if (adapter_dev_get_property(info->pd_adapter, TYPEC_RP_LEVEL)
 				== 3000) {
 				pdata->input_current_limit = 3000000;
@@ -432,20 +432,31 @@ static int do_algorithm(struct mtk_charger *info)
 	}
 	info->is_chg_done = chg_done;
 
-	if (is_basic == true) {
-		charger_dev_set_input_current(info->chg1_dev,
-			pdata->input_current_limit);
-		charger_dev_set_charging_current(info->chg1_dev,
-			pdata->charging_current_limit);
-		charger_dev_set_constant_voltage(info->chg1_dev,
-			info->setting.cv);
-	}
+	if (pdata->input_current_limit <= 0 || pdata->charging_current_limit <= 0)
+		return charger_dev_enable(info->chg1_dev, false);
 
-	if (pdata->input_current_limit == 0 ||
-	    pdata->charging_current_limit == 0)
+	if (is_basic) {
+		ret = charger_dev_set_input_current(info->chg1_dev,
+				pdata->input_current_limit);
+		if (!ret)
+			ret = charger_dev_set_charging_current(info->chg1_dev,
+					pdata->charging_current_limit);
+		if (!ret)
+			ret = charger_dev_set_constant_voltage(info->chg1_dev,
+					info->setting.cv);
+		if (!ret && IS_ENABLED(CONFIG_CHARGER_HL7005))
+			ret = charger_dev_kick_wdt(info->chg1_dev);
+		if (ret) {
+			chr_err("charge policy rejected (%d), disabling\n", ret);
+			charger_dev_enable(info->chg1_dev, false);
+			return ret;
+		}
+	}
+	ret = charger_dev_enable(info->chg1_dev, true);
+	if (ret) {
 		charger_dev_enable(info->chg1_dev, false);
-	else
-		charger_dev_enable(info->chg1_dev, true);
+		return ret;
+	}
 
 	if (info->chg1_dev != NULL)
 		charger_dev_dump_registers(info->chg1_dev);
@@ -475,7 +486,9 @@ static int enable_charging(struct mtk_charger *info,
 		charger_dev_enable(info->chg1_dev, false);
 		charger_dev_do_event(info->chg1_dev, EVENT_DISCHARGE, 0);
 	} else {
-		charger_dev_enable(info->chg1_dev, true);
+		/* do_algorithm enables the IC after all settings succeed. */
+		if (!IS_ENABLED(CONFIG_CHARGER_HL7005))
+			charger_dev_enable(info->chg1_dev, true);
 		charger_dev_do_event(info->chg1_dev, EVENT_RECHARGE, 0);
 	}
 

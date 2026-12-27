@@ -134,10 +134,12 @@ int get_battery_temperature(struct mtk_charger *info)
 
 	if (bat_psy == NULL || IS_ERR(bat_psy)) {
 		chr_err("%s Couldn't get bat_psy\n", __func__);
-		ret = 27;
+		return INT_MIN;
 	} else {
 		ret = power_supply_get_property(bat_psy,
 			POWER_SUPPLY_PROP_TEMP, &prop);
+		if (ret < 0)
+			return INT_MIN;
 		ret = prop.intval / 10;
 	}
 
@@ -189,6 +191,8 @@ static int get_pmic_vbus(struct mtk_charger *info, int *vchr)
 		ret = power_supply_get_property(chg_psy,
 			POWER_SUPPLY_PROP_VOLTAGE_NOW, &prop);
 	}
+	if (ret < 0)
+		return ret;
 	*vchr = prop.intval;
 
 	pr_notice("%s vbus:%d\n", __func__,
@@ -258,30 +262,13 @@ bool is_battery_exist(struct mtk_charger *info)
 
 bool is_charger_exist(struct mtk_charger *info)
 {
-	union power_supply_propval prop;
-	static struct power_supply *chg_psy;
-	int ret;
+	union power_supply_propval online;
 
-	chg_psy = info->chg_psy;
-
-	if (chg_psy == NULL || IS_ERR(chg_psy)) {
-		chr_err("%s retry to get chg_psy\n", __func__);
-		chg_psy = devm_power_supply_get_by_phandle(&info->pdev->dev, "charger");
-		info->chg_psy = chg_psy;
-	}
-
-	if (chg_psy == NULL || IS_ERR(chg_psy)) {
-		pr_notice("%s Couldn't get chg_psy\n", __func__);
-		ret = -1;
-	} else {
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_ONLINE, &prop);
-		ret = prop.intval;
-	}
-
-	chr_debug("%s:%d\n", __func__,
-		ret);
-	return ret;
+	if (IS_ERR_OR_NULL(info->chg_psy))
+		info->chg_psy = power_supply_get_by_name("mtk_charger_type");
+	return !IS_ERR_OR_NULL(info->chg_psy) &&
+		!power_supply_get_property(info->chg_psy,
+			POWER_SUPPLY_PROP_ONLINE, &online) && online.intval;
 }
 
 int get_charger_type(struct mtk_charger *info)
@@ -297,7 +284,7 @@ int get_charger_type(struct mtk_charger *info)
 
 	if (chg_psy == NULL || IS_ERR(chg_psy)) {
 		chr_err("%s retry to get chg_psy\n", __func__);
-		chg_psy = devm_power_supply_get_by_phandle(&info->pdev->dev, "charger");
+		chg_psy = power_supply_get_by_name("mtk_charger_type");
 		info->chg_psy = chg_psy;
 	}
 

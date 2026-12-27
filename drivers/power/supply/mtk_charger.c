@@ -1243,6 +1243,8 @@ static bool mtk_chg_check_vbus(struct mtk_charger *info)
 	int vchr = 0;
 
 	vchr = get_vbus(info) * 1000; /* uV */
+	if (vchr <= 0)
+		return false;
 	if (vchr > info->data.max_charger_voltage) {
 		chr_err("%s: vbus(%d mV) > %d mV\n", __func__, vchr / 1000,
 			info->data.max_charger_voltage / 1000);
@@ -1394,6 +1396,10 @@ static void charger_check_status(struct mtk_charger *info)
 
 	temperature = info->battery_temp;
 	thermal = &info->thermal;
+	if (temperature == INT_MIN) {
+		charging = false;
+		goto stop_charging;
+	}
 
 	if (info->enable_sw_jeita == true) {
 		do_sw_jeita_state_machine(info);
@@ -1480,6 +1486,14 @@ static bool charger_init_algo(struct mtk_charger *info)
 	struct chg_alg_device *alg;
 	int idx = 0;
 
+	info->chg1_dev = get_charger_by_name("primary_chg");
+	if (info->chg1_dev)
+		chr_err("Found primary charger\n");
+	else {
+		chr_err("*** Error : can't find primary charger ***\n");
+		return false;
+	}
+
 	alg = get_chg_alg_by_name("pe4");
 	info->alg[idx] = alg;
 	if (alg == NULL)
@@ -1525,14 +1539,6 @@ static bool charger_init_algo(struct mtk_charger *info)
 		alg->config = info->config;
 		chg_alg_init_algo(alg);
 		register_chg_alg_notifier(alg, &info->chg_alg_nb);
-	}
-
-	info->chg1_dev = get_charger_by_name("primary_chg");
-	if (info->chg1_dev)
-		chr_err("Found primary charger\n");
-	else {
-		chr_err("*** Error : can't find primary charger ***\n");
-		return false;
 	}
 
 	chr_err("config is %d\n", info->config);
@@ -1582,6 +1588,7 @@ static int mtk_charger_plug_out(struct mtk_charger *info)
 		chg_alg_notifier_call(alg, &notify);
 	}
 
+	charger_dev_enable(info->chg1_dev, false);
 	charger_dev_set_input_current(info->chg1_dev, 100000);
 	charger_dev_set_mivr(info->chg1_dev, info->data.min_charger_voltage);
 	charger_dev_plug_out(info->chg1_dev);
@@ -1694,6 +1701,8 @@ static int charger_routine_thread(void *arg)
 	struct mtk_charger *info = arg;
 	unsigned long flags;
 	static bool is_module_init_done;
+	int last_status = POWER_SUPPLY_STATUS_UNKNOWN;
+	union power_supply_propval status;
 	bool is_charger_on;
 
 	while (1) {
@@ -1704,7 +1713,11 @@ static int charger_routine_thread(void *arg)
 			if (charger_init_algo(info) == true)
 				is_module_init_done = true;
 			else {
-				chr_err("charger_init fail\n");
+				/* No primary_chg yet. Allow suspend during retries. */
+				spin_lock_irqsave(&info->slock, flags);
+				__pm_relax(info->charger_wakelock);
+				spin_unlock_irqrestore(&info->slock, flags);
+				pr_warn_ratelimited("waiting for primary_chg\n");
 				msleep(5000);
 			}
 		}
@@ -1747,6 +1760,15 @@ static int charger_routine_thread(void *arg)
 			is_disable_charger(info),
 			is_charger_on,
 			info->can_charging);
+
+		/* A completed charge need not cause a cable interrupt. */
+		if (!IS_ERR_OR_NULL(info->chg_psy) &&
+		    !power_supply_get_property(info->chg_psy,
+				POWER_SUPPLY_PROP_STATUS, &status) &&
+		    status.intval != last_status) {
+			last_status = status.intval;
+			power_supply_changed(info->chg_psy);
+		}
 
 		spin_lock_irqsave(&info->slock, flags);
 		__pm_relax(info->charger_wakelock);
@@ -2024,10 +2046,18 @@ static int psy_charger_get_property(struct power_supply *psy,
 			val->intval = -127;
 		break;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX:
+		if (!chg)
+			return -ENODATA;
 		val->intval = get_charger_charging_current(info, chg);
+		if (val->intval < 0)
+			return -ENODATA;
 		break;
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT:
+		if (!chg)
+			return -ENODATA;
 		val->intval = get_charger_input_current(info, chg);
+		if (val->intval < 0)
+			return -ENODATA;
 		break;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		val->intval = info->chr_type;
@@ -2089,33 +2119,10 @@ int psy_charger_set_property(struct power_supply *psy,
 
 static void mtk_charger_external_power_changed(struct power_supply *psy)
 {
-	struct mtk_charger *info;
-	union power_supply_propval prop, prop2;
-	struct power_supply *chg_psy = NULL;
-	int ret;
-
-	info = (struct mtk_charger *)power_supply_get_drvdata(psy);
-	chg_psy = info->chg_psy;
-
-	if (IS_ERR_OR_NULL(chg_psy)) {
-		pr_notice("%s Couldn't get chg_psy\n", __func__);
-		//chg_psy = devm_power_supply_get_by_phandle(&info->pdev->dev,
-		//	"charger");
-		chg_psy = power_supply_get_by_name("mtk_charger_type");
-		info->chg_psy = chg_psy;
-	} else {
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_ONLINE, &prop);
-		ret = power_supply_get_property(chg_psy,
-			POWER_SUPPLY_PROP_USB_TYPE, &prop2);
-	}
-
-	pr_notice("%s event, name:%s online:%d type:%d vbus:%d\n", __func__,
-		psy->desc->name, prop.intval, prop2.intval,
-		get_vbus(info));
-
-	mtk_is_charger_on(info);
-	_wake_up_charger(info);
+	/* Serialize plug transitions in charger_routine_thread, after the
+	 * charger device and algorithms have been initialized.
+	 */
+	_wake_up_charger(power_supply_get_drvdata(psy));
 }
 
 int notify_adapter_event(struct notifier_block *notifier,
@@ -2309,6 +2316,7 @@ static int mtk_charger_probe(struct platform_device *pdev)
 	info->chg_alg_nb.notifier_call = chg_alg_event;
 
 	kthread_run(charger_routine_thread, info, "charger_thread");
+	_wake_up_charger(info);
 
 	return 0;
 }
