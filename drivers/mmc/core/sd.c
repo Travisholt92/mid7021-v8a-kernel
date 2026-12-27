@@ -790,10 +790,9 @@ try_again:
 		if (err == -EAGAIN) {
 			retries--;
 			goto try_again;
-		} else if (err) {
-			retries = 0;
-			goto try_again;
 		}
+		if (err)
+			return err;
 	}
 
 	err = mmc_send_cid(host, cid);
