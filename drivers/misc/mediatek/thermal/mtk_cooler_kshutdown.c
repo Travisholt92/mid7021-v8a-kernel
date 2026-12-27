@@ -72,11 +72,16 @@ static unsigned long cl_kshutdown_state[MAX_NUM_INSTANCE_MTK_COOLER_KSHUTDOWN]
 	cl_kshutdown_state[(int)cdev->type[16]] = state;
 #endif
 	if (state == 1) {
+#ifdef MID7021_KSHUTDOWN_NOTIFY_ONLY
+		/* This auxiliary cooler only records the request on MID7021. */
+		mtk_cooler_kshutdown_dprintk("%s state 1\n", cdev->type);
+#else
 		mtk_cooler_kshutdown_dprintk(
 				"%s %s invokes machine_power_off\n", __func__,
 				cdev->type);
 
 		machine_power_off();
+#endif
 	}
 
 	return 0;

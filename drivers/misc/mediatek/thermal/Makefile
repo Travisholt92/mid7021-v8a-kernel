@@ -54,6 +54,9 @@ ifeq ($(CONFIG_MTK_LEDS), y)
     # setMaxbrightness() defined in mediatek/kernel/drivers/leds/leds_drv.c only built when CONFIG_MTK_LEDS is set
     obj-y += mtk_cooler_backlight.o
 endif
+ifeq ($(CONFIG_ARCH_MTK_PROJECT),"mid7021_mq_32")
+CFLAGS_mtk_cooler_kshutdown.o += -DMID7021_KSHUTDOWN_NOTIFY_ONLY
+endif
 obj-y += mtk_cooler_kshutdown.o
 obj-y += mtk_cooler_cam.o
 
