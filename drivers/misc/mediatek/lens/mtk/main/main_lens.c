@@ -211,7 +211,7 @@ static enum hrtimer_restart my_timer_func(struct hrtimer *timer)
 	return HRTIMER_RESTART;
 }
 
-static int __init my_timer_init(void)
+static int my_timer_init(void)
 {
 	printk(" nfx_test_  my_timer_init\n");
 	hrtimer_init(&my_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
