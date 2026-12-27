@@ -3570,18 +3570,6 @@ static int Voice_Amp_Set(struct snd_kcontrol *kcontrol,
 
 static void Speaker_Amp_Change(bool enable)
 {
-	if (mtk_spk_get_type() == MTK_SPK_NOT_SMARTPA) {
-		/*
-		 * MID7021 uses the mt6357 internal class-AB speaker amp.
-		 * The lineout-only speaker path below is for external PA boards;
-		 * the internal amp needs the HP+SPK bridge power/routing sequence.
-		 */
-		pr_info("%s(), internal class-AB HP+SPK path enable %d\n",
-			__func__, enable);
-		Headset_Speaker_Amp_Change(enable);
-		return;
-	}
-
 	if (enable) {
 		if (GetDLStatus() == false)
 			TurnOnDacPower(AUDIO_ANALOG_DEVICE_OUT_SPEAKERL);
@@ -3731,13 +3719,13 @@ static void Ext_Speaker_Amp_Change(bool enable)
 	pr_debug("%s(), enable %d\n", __func__, enable);
 #define SPK_WARM_UP_TIME        (25)	/* unit is ms */
 	if (enable) {
-		AudDrv_GPIO_EXTAMP_Select(false, 3);
+		AudDrv_GPIO_EXTAMP_Select(false, 2);
 		/*udelay(1000); */
 		usleep_range(1 * 1000, 2 * 1000);
-		AudDrv_GPIO_EXTAMP_Select(true, 3);
+		AudDrv_GPIO_EXTAMP_Select(true, 2);
 		usleep_range(5 * 1000, 10 * 1000);
 	} else {
-		AudDrv_GPIO_EXTAMP_Select(false, 3);
+		AudDrv_GPIO_EXTAMP_Select(false, 2);
 		udelay(500);
 	}
 }
