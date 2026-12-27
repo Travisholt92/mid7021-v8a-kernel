@@ -65,6 +65,7 @@ unlock:
 }
 static DEVICE_ATTR_RW(brightness);
 
+#ifdef CONFIG_LCM_BIAS_SUPPORT
 extern void lcm_hbm(int onoff);
 extern int hbm;
 static ssize_t backlight_hbm_show(struct device *dev,
@@ -91,6 +92,8 @@ static ssize_t backlight_hbm_store(struct device *dev,
 	return ret;
 }
 static DEVICE_ATTR_RW(backlight_hbm);
+#endif
+
 static ssize_t max_brightness_show(struct device *dev,
 		struct device_attribute *attr, char *buf)
 {
@@ -114,7 +117,9 @@ static const struct attribute_group led_trigger_group = {
 static struct attribute *led_class_attrs[] = {
 	&dev_attr_brightness.attr,
 	&dev_attr_max_brightness.attr,
+#ifdef CONFIG_LCM_BIAS_SUPPORT
 	&dev_attr_backlight_hbm.attr,
+#endif
 	NULL,
 };
 

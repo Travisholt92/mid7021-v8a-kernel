@@ -893,6 +893,7 @@ static void __exit disp_exit(void)
 	class_destroy(disp_class);
 }
 
+#ifdef CONFIG_LCM_BIAS_SUPPORT
 static int __init hbm_init(void)
 {
 	int ret = 0;
@@ -935,6 +936,8 @@ static void __exit hbm_exit(void)
 }
 
 
+#endif
+
 static int __init disp_late(void)
 {
 	int ret = 0;
@@ -951,8 +954,10 @@ static int __init disp_late(void)
 	return 0;
 }
 
+#ifdef CONFIG_LCM_BIAS_SUPPORT
 module_init(hbm_init);
 module_exit(hbm_exit);
+#endif
 
 #ifndef MTK_FB_DO_NOTHING
 module_init(disp_init);
