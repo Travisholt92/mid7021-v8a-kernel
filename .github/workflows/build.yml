@@ -97,8 +97,8 @@ jobs:
           cd "/tmp/openssl-${OPENSSL_TAG}"
           ./config --prefix="${{ github.workspace }}/.ci-cache/openssl-1.1.1" \
                    --openssldir="${{ github.workspace }}/.ci-cache/openssl-1.1.1/ssl" -fPIC
-          make -j"$(nproc)" build_sw
-          make install_sw
+          make -j"$(nproc)"
+          make install
           PKG_CONFIG_PATH="${{ github.workspace }}/.ci-cache/openssl-1.1.1/lib/pkgconfig" \
             pkg-config --modversion libcrypto
 
