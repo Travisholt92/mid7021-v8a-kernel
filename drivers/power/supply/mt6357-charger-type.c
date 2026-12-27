@@ -86,7 +86,7 @@ struct mtk_charger_type {
 	struct iio_channel *chan_vbus;
 	struct delayed_work chr_work;
 
-	enum power_supply_usb_type type;
+	int type;
 
 	unsigned int retries;
 	bool bc_error;
@@ -453,36 +453,41 @@ static inline void dump_charger_name(int type)
 	}
 }
 
+static bool mt6357_present(struct mtk_charger_type *info);
+
+/* Floating is a supply type only. Never publish it as a USB subtype. */
+#define MT6357_FLOAT (-1)
 static int get_charger_type(struct mtk_charger_type *info)
 {
-	enum power_supply_usb_type type;
+	int type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	int retry;
 
 	info->bc_error = false;
 	hw_bc11_init(info);
-	if (hw_bc11_DCD(info)) {
-		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-        pr_info("usb type: unknown\n");
-	} else {
-		if (hw_bc11_stepA2(info)) {
-			if (hw_bc11_stepB2(info)) {
-				type = POWER_SUPPLY_USB_TYPE_DCP;
-                pr_info("usb type: dcp\n");
-			} else {
-				type = POWER_SUPPLY_USB_TYPE_CDP;
-                pr_info("usb type: cdp\n");
-			}
-		} else {
-			type = POWER_SUPPLY_USB_TYPE_SDP;
-            pr_info("usb type: sdp\n");
+	for (retry = 0; retry <= 4; retry++) {
+		if (info->bc_error || !mt6357_present(info) || !mt_usb_is_device())
+			goto done;
+		if (!hw_bc11_DCD(info))
+			break;
+		if (info->bc_error)
+			goto done;
+		if (retry == 4) {
+			type = MT6357_FLOAT;
+			goto done;
 		}
+		msleep(500);
 	}
-	
-	if (info->bc_error)
-		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
-	if (type != POWER_SUPPLY_USB_TYPE_DCP)
+
+	if (info->bc_error || !mt6357_present(info) || !mt_usb_is_device())
+		goto done;
+	if (!hw_bc11_stepA2(info))
+		type = POWER_SUPPLY_USB_TYPE_SDP;
+	else if (!info->bc_error && mt6357_present(info) && mt_usb_is_device())
+		type = hw_bc11_stepB2(info) ? POWER_SUPPLY_USB_TYPE_DCP :
+			POWER_SUPPLY_USB_TYPE_CDP;
+done:
+	if (info->bc_error || type != POWER_SUPPLY_USB_TYPE_DCP)
 		hw_bc11_done(info);
-	else
-		pr_info("charger type: skip bc11 release for BC12 DCP SPEC\n");
 
 	return info->bc_error ? POWER_SUPPLY_USB_TYPE_UNKNOWN : type;
 }
@@ -521,7 +526,7 @@ extern void mt_usb_select_none_role(void);
 extern int hl7005_charge_status(void);
 #endif
 
-static bool mt6357_data_port(enum power_supply_usb_type type)
+static bool mt6357_data_port(int type)
 {
 	return type == POWER_SUPPLY_USB_TYPE_SDP ||
 	       type == POWER_SUPPLY_USB_TYPE_CDP;
@@ -540,7 +545,7 @@ static void do_charger_detection_work(struct work_struct *data)
 {
 	struct mtk_charger_type *info = container_of(to_delayed_work(data),
 					struct mtk_charger_type, chr_work);
-	enum power_supply_usb_type type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	int type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 	bool present;
 
 	mutex_lock(&info->ops_lock);
@@ -613,6 +618,9 @@ static int psy_chr_type_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_TYPE:
 		switch (READ_ONCE(info->type)) {
+		case MT6357_FLOAT:
+			val->intval = POWER_SUPPLY_TYPE_USB_FLOAT;
+			break;
 		case POWER_SUPPLY_USB_TYPE_SDP:
 			val->intval = POWER_SUPPLY_TYPE_USB;
 			break;
@@ -629,6 +637,8 @@ static int psy_chr_type_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_USB_TYPE:
 		val->intval = READ_ONCE(info->type);
+		if (val->intval == MT6357_FLOAT)
+			val->intval = POWER_SUPPLY_USB_TYPE_UNKNOWN;
 		break;
 	case POWER_SUPPLY_PROP_VOLTAGE_NOW:
 		if (get_vbus_voltage(info, &vbus) < 0)
