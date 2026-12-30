@@ -12,6 +12,8 @@
 #include <linux/err.h>
 #include <linux/errno.h>
 #include <linux/gpio.h>
+#include <linux/gpio/consumer.h>
+#include <linux/gpio/driver.h>
 #include <linux/i2c.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
@@ -638,6 +640,15 @@ static int hl7005_dump_register(struct charger_device *chg_dev)
 	return first_error;
 }
 
+/* GPIO numbers are global. Compare the pin number within its controller. */
+static bool hl7005_cd_is_pin(struct hl7005_info *info, int pin)
+{
+	struct gpio_desc *desc = gpio_to_desc(info->cd_gpio);
+	struct gpio_chip *chip = desc ? gpiod_to_chip(desc) : NULL;
+
+	return chip && info->cd_gpio - chip->base == pin;
+}
+
 static int hl7005_parse_dt(struct hl7005_info *info)
 {
 	struct device_node *np = info->dev->of_node;
@@ -1220,7 +1231,7 @@ static int hl7005_driver_probe(struct i2c_client *client,
 
 	if (identity == MID7021_ETA_ID)
 		ret = eta6937_check_safety_register(info->dev);
-	else if (client->addr != 0x6a || info->cd_gpio != 157)
+	else if (client->addr != 0x6a || !hl7005_cd_is_pin(info, 157))
 		ret = -ENODEV;
 	if (ret)
 		goto err_release_client;
