@@ -282,8 +282,11 @@ static int eta6937_set_charge_current_ua(u32 requested_ua)
 	u8 code;
 	int ret;
 
+	/* Like stock, use the lowest step for a smaller request, such as the
+	 * 500 mA of a USB host. The input limit still bounds the draw.
+	 */
 	if (requested_ua < ETA6937_MIN_ICHG_UA) {
-		return -ERANGE;
+		code = 0;
 	} else if (requested_ua >= ETA6937_MAX_ICHG_UA) {
 		code = 25;
 	} else {
@@ -854,7 +857,7 @@ static int program_current(u32 ichg_ua)
 		ret = eta6937_get_charge_current_ua(&actual);
 		if (ret)
 			return ret;
-		if (actual > ichg_ua)
+		if (actual > max(ichg_ua, ETA6937_MIN_ICHG_UA))
 			return -ERANGE;
 	}
 	return hl7005_sample_vbus(info, ichg_ua);
