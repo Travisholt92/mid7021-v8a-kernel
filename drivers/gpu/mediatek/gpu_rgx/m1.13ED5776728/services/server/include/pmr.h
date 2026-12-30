@@ -507,8 +507,6 @@ PMRMMapPMR(PMR *psPMR,
  *
  * Take a reference on the passed in PMR
  */
-IMG_BOOL PMR_SetExclusiveUse(PMR *psPMR, IMG_BOOL bAcquire);
-
 void
 PMRRefPMR(PMR *psPMR);
 

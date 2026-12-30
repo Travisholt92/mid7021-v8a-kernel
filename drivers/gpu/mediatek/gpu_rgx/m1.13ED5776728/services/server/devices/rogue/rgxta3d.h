@@ -116,8 +116,6 @@ typedef struct _RGX_PMR_NODE_ RGX_PMR_NODE;
 
 typedef struct _RGX_HWRTDATA_COMMON_COOKIE_
 {
-	DEVMEMINT_RESERVATION2 *psMListReservation;
-	PMR *psMListPMR;
 	DEVMEM_MEMDESC			*psHWRTDataCommonFwMemDesc;
 	RGXFWIF_DEV_VIRTADDR	sHWRTDataCommonFwAddr;
 	IMG_UINT32				ui32RefCount;
@@ -225,10 +223,11 @@ IMG_BOOL RGXDumpFreeListPageList(RGX_FREELIST *psFreeList);
 
 
 /* Create set of HWRTData(s) */
-PVRSRV_ERROR RGXCreateHWRTDataSet2(CONNECTION_DATA	*psConnection,
+PVRSRV_ERROR RGXCreateHWRTDataSet(CONNECTION_DATA	*psConnection,
 							   PVRSRV_DEVICE_NODE	*psDeviceNode,
 							   IMG_DEV_VIRTADDR		psVHeapTableDevVAddr,
-							   DEVMEMINT_RESERVATION2 *psMListReservation,
+							   IMG_DEV_VIRTADDR		psPMMListDevVAddr_0,
+							   IMG_DEV_VIRTADDR		psPMMListDevVAddr_1,
 							   RGX_FREELIST			*apsFreeLists[RGXFW_MAX_FREELISTS],
 							   IMG_UINT32			ui32ScreenPixelMax,
 							   IMG_UINT64			ui64MultiSampleCtl,
