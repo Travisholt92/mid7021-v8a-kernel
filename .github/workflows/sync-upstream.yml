@@ -2,7 +2,8 @@ name: Sync upstream
 
 on:
   schedule:
-    - cron: "0 */6 * * *"
+    # Not on the hour: GitHub delays or drops scheduled runs at busy times.
+    - cron: "37 */6 * * *"
   workflow_dispatch:
 
 permissions:
@@ -12,7 +13,7 @@ jobs:
   sync:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: mid7021-4.19
           fetch-depth: 0
@@ -25,7 +26,10 @@ jobs:
             echo "Already up to date with upstream."
             exit 0
           fi
-          git -c user.name="github-actions[bot]" \
-              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
-              merge --no-edit upstream/mid7021-4.19
+          if ! git -c user.name="github-actions[bot]" \
+                   -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                   merge --no-edit upstream/mid7021-4.19; then
+            echo "::error::Upstream changed the same lines as this fork. Merge it by hand. Files: $(git diff --name-only --diff-filter=U | tr '\n' ' ')"
+            exit 1
+          fi
           git push origin mid7021-4.19
